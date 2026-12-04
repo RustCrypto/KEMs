@@ -27,7 +27,7 @@ pub struct SntrupParameters {
     pub ct_size: usize,
     /// Barrett reduction constant 1: floor(2^20 / Q).
     pub barrett1: i32,
-    /// Barrett reduction constant 2: floor(2^28 / Q).
+    /// Barrett reduction constant 2: about 2^28 / Q, checked by the `freeze` test in `rq::modq`.
     pub barrett2: i32,
 }
 
@@ -43,7 +43,7 @@ pub(crate) const SNTRUP653: SntrupParameters = SntrupParameters {
     sk_size: 1518,
     ct_size: 897,
     barrett1: 226,
-    barrett2: 58084,
+    barrett2: 58090,
 };
 
 /// sntrup761 parameters.
@@ -73,7 +73,7 @@ pub(crate) const SNTRUP857: SntrupParameters = SntrupParameters {
     sk_size: 1999,
     ct_size: 1184,
     barrett1: 202,
-    barrett2: 51943,
+    barrett2: 51952,
 };
 
 /// sntrup953 parameters.
@@ -106,7 +106,7 @@ pub(crate) const SNTRUP1013: SntrupParameters = SntrupParameters {
     sk_size: 2417,
     ct_size: 1455,
     barrett1: 146,
-    barrett2: 37398,
+    barrett2: 37402,
 };
 
 /// sntrup1277 parameters.
@@ -121,7 +121,7 @@ pub(crate) const SNTRUP1277: SntrupParameters = SntrupParameters {
     sk_size: 3059,
     ct_size: 1847,
     barrett1: 133,
-    barrett2: 34064,
+    barrett2: 34070,
 };
 
 mod sealed {
