@@ -25,7 +25,8 @@ pub mod ntt;
 mod truncate;
 
 pub use algebra::{
-    Elem, Field, MultiplyNtt, NttMatrix, NttPolynomial, NttVector, Polynomial, Vector,
+    Elem, Field, FullySplitNtt, MultiplyNtt, NttMatrix, NttPolynomial, NttVector, Polynomial,
+    Vector,
 };
 pub use encoding::{
     ArraySize, DecodedValue, Encode, EncodedPolynomial, EncodedPolynomialSize, EncodedVector,
