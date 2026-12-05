@@ -334,8 +334,8 @@ impl<F: Field<Int: CtEq>, K: ArraySize> CtEqSlice for Vector<F, K> {}
 /// elements.
 ///
 /// NTT polynomials can be added and subtracted, negated, and multiplied by scalars.
-/// We do not define multiplication of NTT polynomials here: that is defined by the downstream
-/// crate using the [`MultiplyNtt`] trait.
+/// The field selects the multiplication rule via [`MultiplyNtt`]. Fully split
+/// transforms can use [`NttPolynomial::pointwise_mul`].
 ///
 /// We also do not define the mappings between normal polynomials and NTT polynomials (i.e., between
 /// `R_q` and `T_q`).
@@ -346,6 +346,12 @@ impl<F: Field> NttPolynomial<F> {
     /// Create a new NTT polynomial.
     pub const fn new(x: Array<Elem<F>, U256>) -> Self {
         Self(x)
+    }
+
+    /// Pointwise product of two polynomials in a fully split NTT.
+    #[must_use]
+    pub fn pointwise_mul(&self, rhs: &Self) -> Self {
+        Self(crate::ntt::pointwise_mul(self.0.as_ref(), rhs.0.as_ref()).into())
     }
 }
 
@@ -457,6 +463,18 @@ impl<F: Field, K: ArraySize> NttVector<F, K> {
     /// Create a new NTT vector.
     pub const fn new(x: Array<NttPolynomial<F>, K>) -> Self {
         Self(x)
+    }
+
+    /// Dot product of two vectors in a fully split NTT.
+    pub fn pointwise_dot(&self, rhs: &Self) -> NttPolynomial<F> {
+        let terms = self
+            .0
+            .iter()
+            .zip(&rhs.0)
+            .map(|(a, b)| (a.0.as_ref(), b.0.as_ref()));
+        let mut sum = NttPolynomial::default();
+        crate::ntt::pointwise_mul_accumulate(sum.0.as_mut(), terms);
+        sum
     }
 }
 

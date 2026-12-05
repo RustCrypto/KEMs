@@ -145,6 +145,34 @@ fn elem_arithmetic_consistency() {
     assert_eq!((a + (-a)).0, 0);
 }
 
+#[test]
+fn full_ntt_products() {
+    use module_lattice::ntt::{pointwise_mul, pointwise_mul_accumulate};
+
+    // Exercise a non-256 transform length and field reduction near the modulus.
+    let q = DilithiumField::Q;
+    let a: [_; 32] = core::array::from_fn(|i| Elem::<DilithiumField>::new(q - 1 - i as u32));
+    let b = core::array::from_fn(|i| Elem::new(3 * i as u32));
+    let c = core::array::from_fn(|i| Elem::new(i as u32 + 1));
+    let product = pointwise_mul(&a, &b);
+    let mut acc = [Elem::new(q - 1); 32];
+    pointwise_mul_accumulate(&mut acc, [(&a, &b), (&c, &a)]);
+
+    for i in 0..32 {
+        let ab = u64::from(a[i].0) * u64::from(b[i].0);
+        let ca = u64::from(c[i].0) * u64::from(a[i].0);
+        assert_eq!(u64::from(product[i].0), ab % u64::from(q));
+        assert_eq!(
+            u64::from(acc[i].0),
+            (u64::from(q - 1) + ab + ca) % u64::from(q)
+        );
+    }
+
+    let saved = acc;
+    pointwise_mul_accumulate(&mut acc, []);
+    assert_eq!(acc, saved);
+}
+
 // ========================================
 // Polynomial<F> arithmetic tests
 // ========================================
