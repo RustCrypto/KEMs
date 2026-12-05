@@ -347,8 +347,19 @@ impl<F: Field> NttPolynomial<F> {
     pub const fn new(x: Array<Elem<F>, U256>) -> Self {
         Self(x)
     }
+}
 
+impl<F: FullySplitNtt> NttPolynomial<F> {
     /// Pointwise product of two polynomials in a fully split NTT.
+    ///
+    /// Use `p * p` when only [`MultiplyNtt`] is known, so the field selects the product.
+    ///
+    /// ```compile_fail
+    /// use module_lattice::{MultiplyNtt, NttPolynomial};
+    /// fn square<F: MultiplyNtt>(p: &NttPolynomial<F>) -> NttPolynomial<F> {
+    ///     p.pointwise_mul(p)
+    /// }
+    /// ```
     #[must_use]
     pub fn pointwise_mul(&self, rhs: &Self) -> Self {
         Self(crate::ntt::pointwise_mul(self.0.as_ref(), rhs.0.as_ref()).into())
@@ -408,6 +419,14 @@ pub trait MultiplyNtt: Field {
     fn multiply_ntt(lhs: &NttPolynomial<Self>, rhs: &NttPolynomial<Self>) -> NttPolynomial<Self>;
 }
 
+/// Marks an NTT representation in which each coordinate corresponds to a linear
+/// factor of `X^256 + 1`. Multiplying corresponding field elements must agree
+/// with [`MultiplyNtt::multiply_ntt`].
+///
+/// ML-DSA uses this representation. ML-KEM represents each quadratic factor
+/// with a pair of coordinates and requires a base multiplication on each pair.
+pub trait FullySplitNtt: MultiplyNtt {}
+
 impl<F: Field> Neg for &NttPolynomial<F> {
     type Output = NttPolynomial<F>;
 
@@ -464,8 +483,19 @@ impl<F: Field, K: ArraySize> NttVector<F, K> {
     pub const fn new(x: Array<NttPolynomial<F>, K>) -> Self {
         Self(x)
     }
+}
 
+impl<F: FullySplitNtt, K: ArraySize> NttVector<F, K> {
     /// Dot product of two vectors in a fully split NTT.
+    ///
+    /// Use `v * v` when only [`MultiplyNtt`] is known, so each term uses the field's product.
+    ///
+    /// ```compile_fail
+    /// use module_lattice::{ArraySize, MultiplyNtt, NttPolynomial, NttVector};
+    /// fn dot<F: MultiplyNtt, K: ArraySize>(v: &NttVector<F, K>) -> NttPolynomial<F> {
+    ///     v.pointwise_dot(v)
+    /// }
+    /// ```
     pub fn pointwise_dot(&self, rhs: &Self) -> NttPolynomial<F> {
         let terms = self
             .0
