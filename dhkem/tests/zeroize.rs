@@ -1,6 +1,6 @@
 //! Decapsulation keys are zeroized on drop when the `zeroize` feature is on.
 
-#![cfg(feature = "zeroize")]
+#![cfg(all(feature = "zeroize", any(feature = "x25519", feature = "p256")))]
 
 use zeroize::ZeroizeOnDrop;
 
