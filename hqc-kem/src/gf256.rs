@@ -37,16 +37,26 @@ pub(crate) static GF_LOG: [u16; 256] = [
     214, 244, 234, 168, 80, 88, 175,
 ];
 
+/// Expand a multiplier bit to a mask without letting Thumb-1 branch on it.
+#[inline]
+fn bit_mask(value: u16) -> u16 {
+    if cfg!(target_pointer_width = "64") {
+        (value & 1).wrapping_neg()
+    } else {
+        ctutils::Choice::from_u16_lsb(value).to_u16_mask()
+    }
+}
+
 /// Constant-time GF(2^8) multiplication.
 ///
 /// Uses bitwise carry-less multiplication with modular reduction by 0x11D.
 #[inline]
 pub(crate) fn gf_mul(a: u16, b: u16) -> u16 {
     let mut a = a;
-    let mut r = a & (0u16.wrapping_sub(b & 1));
+    let mut r = a & bit_mask(b);
     for i in 1..8 {
-        a = (a << 1) ^ ((0u16.wrapping_sub(a >> 7)) & 0x11D);
-        r ^= a & (0u16.wrapping_sub((b >> i) & 1));
+        a = (a << 1) ^ (bit_mask(a >> 7) & 0x11D);
+        r ^= a & bit_mask(b >> i);
     }
     r
 }
