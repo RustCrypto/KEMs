@@ -48,6 +48,7 @@ name = "kem"
 harness = false
 
 [lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(hqc_checkct)"] }
 missing_docs = "deny"
 missing_debug_implementations = "deny"
 unused_import_braces = "deny"
