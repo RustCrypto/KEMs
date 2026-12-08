@@ -4,7 +4,7 @@ use super::{BaseField, Elem, GAMMA, NttPolynomial, NttVector};
 use array::{Array, ArraySize, typenum::U256};
 use module_lattice::{
     Field,
-    montgomery::{self, MontgomeryField, Params, Zetas},
+    montgomery::{self, Lane, MontgomeryField, Params, Zetas},
 };
 
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
@@ -62,6 +62,11 @@ const GAMMAS_R2_QINV: [i16; 128] = {
     out
 };
 
+#[inline(always)]
+fn mul(a: i32, b: i32) -> i32 {
+    montgomery::wrapping_mul_u32(a.cast_unsigned(), b.cast_unsigned()).cast_signed()
+}
+
 /// `a mod q` in `[-(q-1)/2, (q-1)/2]`, exact for every `i16`.
 #[inline(always)]
 #[allow(
@@ -71,9 +76,9 @@ const GAMMAS_R2_QINV: [i16; 128] = {
 fn barrett_reduce(a: i16) -> i16 {
     #[allow(clippy::integer_division_remainder_used, reason = "constant")]
     const V: i16 = (((1 << 26) + Q as i32 / 2) / Q as i32) as i16;
-    let t = ((i32::from(a) * i32::from(V)) >> 16) as i16;
+    let t = (<i16 as Lane>::widening_mul(a, V) >> 16) as i16;
     let t = (t + (1 << 9)) >> 10;
-    a.wrapping_sub(t.wrapping_mul(Q))
+    a.wrapping_sub(<i16 as Lane>::widening_mul(t, Q) as i16)
 }
 
 /// Algorithm 9: `NTT`.
@@ -141,8 +146,8 @@ fn accumulate<'a>(
         for (i, pair) in a.0.chunks_exact(2).enumerate() {
             let a0 = i32::from(pair[0].0);
             let a1 = i32::from(pair[1].0);
-            c0[i] += a0 * i32::from(b.b0[i]) + a1 * i32::from(b.b1_gamma[i]);
-            c1[i] += a0 * i32::from(b.b1[i]) + a1 * i32::from(b.b0[i]);
+            c0[i] += mul(a0, i32::from(b.b0[i])) + mul(a1, i32::from(b.b1_gamma[i]));
+            c1[i] += mul(a0, i32::from(b.b1[i])) + mul(a1, i32::from(b.b0[i]));
         }
     }
 

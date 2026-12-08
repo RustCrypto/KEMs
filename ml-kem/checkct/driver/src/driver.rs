@@ -44,6 +44,21 @@ pub fn small_reduce_u32() {
     black_box(DilithiumField::small_reduce(PrivateRng.next_u32()));
 }
 
+// Cover both possible operand orders of the software multiply on RV32I.
+#[cfg(all(target_arch = "riscv32", not(target_feature = "m")))]
+#[checkct]
+pub fn kyber_montgomery_product() {
+    use module_lattice::montgomery::Lane;
+
+    black_box(PublicRng.next_u32());
+    // Signed 13-bit inputs cover the Kyber coefficients and keep the product
+    // within the documented Montgomery reduction bound.
+    let a = (PrivateRng.next_u32() as i16) >> 3;
+    let b = (PrivateRng.next_u32() as i16) >> 3;
+    let product = <i16 as Lane>::widening_mul(a, b);
+    black_box(<i16 as Lane>::montgomery_reduce(product, 3329, -3327));
+}
+
 // Public key and H(ek) are concrete; s_hat and z are independent secrets.
 // Expanded-key import avoids treating key generation's public rho as secret.
 macro_rules! check_decapsulation {

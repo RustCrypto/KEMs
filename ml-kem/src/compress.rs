@@ -1,7 +1,6 @@
 use crate::algebra::{BaseField, Elem, Int, Polynomial, Vector};
 use array::ArraySize;
-use module_lattice::EncodingSize;
-use module_lattice::{Field, Truncate};
+use module_lattice::{EncodingSize, Field, Truncate, montgomery::wrapping_mul_u32};
 
 // A convenience trait to allow us to associate some constants with a typenum
 pub(crate) trait CompressionFactor: EncodingSize {
@@ -48,9 +47,9 @@ impl Compress for Elem {
         const Q_HALF: u32 = (BaseField::QL + 1) >> 1;
         let m: u32 = Truncate::truncate(D::DIV_MUL);
         let a = (u32::from(self.0) << D::USIZE) + Q_HALF;
-        let mut t = (a & 0x1ff) * m;
-        t = (t >> 9) + ((a >> 9) & 0x1ff) * m;
-        t = (t >> 9) + (a >> 18) * m;
+        let mut t = wrapping_mul_u32(a & 0x1ff, m);
+        t = (t >> 9) + wrapping_mul_u32((a >> 9) & 0x1ff, m);
+        t = (t >> 9) + wrapping_mul_u32(a >> 18, m);
         let y: u16 = Truncate::truncate(t >> (D::DIV_SHIFT - 18));
         self.0 = y & D::MASK;
         self
@@ -59,7 +58,7 @@ impl Compress for Elem {
     // FIPS 203 (4.8) defines Decompress_d(x) = round((q / 2^d) x).
     fn decompress<D: CompressionFactor>(&mut self) -> &Self {
         let x = u32::from(self.0);
-        let y = ((x * BaseField::QL) + D::POW2_HALF) >> D::USIZE;
+        let y = (wrapping_mul_u32(x, BaseField::QL) + D::POW2_HALF) >> D::USIZE;
         self.0 = Truncate::truncate(y);
         self
     }
