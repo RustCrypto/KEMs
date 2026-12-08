@@ -1,6 +1,6 @@
 /// Barrett reduction: freezes `a` into the range (-q/2, q/2).
 ///
-/// `barrett1` = floor(2^20 / q), `barrett2` = floor(2^28 / q).
+/// `barrett1` = floor(2^20 / q), `barrett2` is about 2^28 / q.
 #[inline(always)]
 #[allow(clippy::cast_possible_truncation)]
 pub fn freeze(a: i32, q: i32, barrett1: i32, barrett2: i32) -> i16 {
@@ -60,4 +60,30 @@ pub fn mask_set(x: i16) -> isize {
     r = -r;
     r >>= 31;
     r as isize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::freeze;
+    use crate::params::{SNTRUP653, SNTRUP761, SNTRUP857, SNTRUP953, SNTRUP1013, SNTRUP1277};
+
+    /// `freeze` must return the representative in `[-q12, q12]` for every
+    /// input it can see: products and `a - b * c` of frozen values.
+    #[test]
+    fn freeze_reduces_all_inputs() {
+        for params in [
+            SNTRUP653, SNTRUP761, SNTRUP857, SNTRUP953, SNTRUP1013, SNTRUP1277,
+        ] {
+            let (q, q12) = (params.q, params.q12);
+            let bound = q12 + q12 * q12;
+            for a in -bound..=bound {
+                let r = i32::from(freeze(a, q, params.barrett1, params.barrett2));
+                assert!(
+                    (-q12..=q12).contains(&r) && (a - r) % q == 0,
+                    "p = {}: freeze({a}) = {r}",
+                    params.p
+                );
+            }
+        }
+    }
 }
