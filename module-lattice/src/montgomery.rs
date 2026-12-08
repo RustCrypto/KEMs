@@ -1044,7 +1044,7 @@ mod tests {
         let mut rng = Rng::new(seed);
         let max = pointwise_max_terms::<F>();
         let top = NttPolynomial::new(Array::from_fn(|_| elem::<F>(q::<F>() - 1)));
-        let tops = Vec::from_iter(core::iter::repeat_n(top, max));
+        let tops: Vec<_> = core::iter::repeat_n(top, max).collect();
         check_pointwise(&tops, &tops);
         check_pointwise::<F>(&[], &[]);
         for terms in [1, 2, max] {
@@ -1124,10 +1124,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "too many terms")]
     fn pointwise_rejects_one_term_past_the_bound() {
-        let a = Vec::from_iter(core::iter::repeat_n(
+        let a: Vec<_> = core::iter::repeat_n(
             NttPolynomial::<TinyField>::new(Array::default()),
             TINY_MAX_TERMS + 1,
-        ));
+        )
+        .collect();
         let _ = pointwise_multiply_accumulate::<TinyField>(&a, &a);
     }
 }
