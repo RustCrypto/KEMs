@@ -36,10 +36,23 @@ impl Compress for Elem {
     //   round(a / b) = floor((a + b/2) / b)
     //   a / q ~= (a * x) >> s where x >> s ~= 1/q
     fn compress<D: CompressionFactor>(&mut self) -> &Self {
-        const Q_HALF: u64 = (BaseField::QLL + 1) >> 1;
-        let x = u64::from(self.0);
-        let y = (((x << D::USIZE) + Q_HALF) * D::DIV_MUL) >> D::DIV_SHIFT;
-        let y: u16 = Truncate::truncate(y);
+        // Compress_d(x) = ((a * DIV_MUL) >> DIV_SHIFT) & MASK, with a = (x << d) + q/2 and
+        // DIV_MUL = floor(2^DIV_SHIFT / q). The reference form uses a u64 product; on Arm
+        // Cortex-M3 that compiles to umull/umlal, whose latency "use[s] early termination
+        // depending on the size of the source values" (Arm 100165), so it is variable-time in
+        // the secret x (decrypted message / secret-key coefficients) -- the KyberSlash position.
+        // The 32x32->32 multiplies below (MUL/MLA) are constant-time on that core. Splitting a
+        // into 8-bit pieces is exact because floor((A*2^k + B) / 2^(k+s)) = floor((A + B>>k)/2^s).
+        // For every d the crate uses (d <= 12), a < 2^24, each piece*m < 2^31 and every partial
+        // sum stays < 2^31, so there is no u32 overflow and the result is identical to the u64
+        // form. The two `>> 8` consume 16 of the DIV_SHIFT bits; the last shift consumes the rest.
+        const Q_HALF: u32 = (BaseField::QL + 1) >> 1;
+        let m: u32 = Truncate::truncate(D::DIV_MUL);
+        let a = (u32::from(self.0) << D::USIZE) + Q_HALF;
+        let mut t = (a & 0xff) * m;
+        t = (t >> 8) + ((a >> 8) & 0xff) * m;
+        t = (t >> 8) + (a >> 16) * m;
+        let y: u16 = Truncate::truncate(t >> (D::DIV_SHIFT - 16));
         self.0 = y & D::MASK;
         self
     }
@@ -160,6 +173,30 @@ pub(crate) mod tests {
         }
     }
 
+    // Pin the constant-time refactor: the 32-bit `compress` must stay bit-identical to the
+    // original u64 Barrett-style formula for every field element and every d the crate uses.
+    fn compress_u64_reference<D: CompressionFactor>(x: u16) -> u16 {
+        const Q_HALF: u64 = (BaseField::QLL + 1) >> 1;
+        let x = u64::from(x);
+        let y = (((x << D::USIZE) + Q_HALF) * D::DIV_MUL) >> D::DIV_SHIFT;
+        let y: u16 = Truncate::truncate(y);
+        y & D::MASK
+    }
+
+    fn compress_matches_reference<D: CompressionFactor>() {
+        for x in 0..BaseField::Q {
+            let mut y = Elem::new(x);
+            y.compress::<D>();
+            assert_eq!(
+                y.0,
+                compress_u64_reference::<D>(x),
+                "u32 compress != u64 reference for x: {}, D: {}",
+                x,
+                D::USIZE
+            );
+        }
+    }
+
     fn compress_decompress_properties<D: CompressionFactor>() {
         compression_decompression_inequality::<D>();
         decompression_compression_equality::<D>();
@@ -188,5 +225,16 @@ pub(crate) mod tests {
         compress_decompress_KATs::<U10>();
         compress_decompress_KATs::<U11>();
         compress_decompress_KATs::<U12>();
+    }
+
+    #[test]
+    fn compress_constant_time_matches_reference() {
+        compress_matches_reference::<U1>();
+        compress_matches_reference::<U4>();
+        compress_matches_reference::<U5>();
+        compress_matches_reference::<U6>();
+        compress_matches_reference::<U10>();
+        compress_matches_reference::<U11>();
+        compress_matches_reference::<U12>();
     }
 }
