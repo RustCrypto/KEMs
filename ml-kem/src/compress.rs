@@ -29,35 +29,34 @@ pub(crate) trait Compress {
 }
 
 impl Compress for Elem {
-    // Equation 4.5: Compress_d(x) = round((2^d / q) x)
+    // FIPS 203 (4.7) defines Compress_d(x) = round((2^d / q) x) mod 2^d for d < 12.
     //
     // Here and in decompression, we leverage the following facts:
     //
     //   round(a / b) = floor((a + b/2) / b)
-    //   a / q ~= (a * x) >> s where x >> s ~= 1/q
+    //   a / q ~= (a * x) >> s where x / 2^s ~= 1/q
     fn compress<D: CompressionFactor>(&mut self) -> &Self {
-        // Compress_d(x) = ((a * DIV_MUL) >> DIV_SHIFT) & MASK, with a = (x << d) + q/2 and
-        // DIV_MUL = floor(2^DIV_SHIFT / q). The reference form uses a u64 product; on Arm
-        // Cortex-M3 that compiles to umull/umlal, whose latency "use[s] early termination
-        // depending on the size of the source values" (Arm 100165), so it is variable-time in
-        // the secret x (decrypted message / secret-key coefficients) -- the KyberSlash position.
-        // The 32x32->32 multiplies below (MUL/MLA) are constant-time on that core. Splitting a
-        // into 8-bit pieces is exact because floor((A*2^k + B) / 2^(k+s)) = floor((A + B>>k)/2^s).
-        // For every d the crate uses (d <= 12), a < 2^24, each piece*m < 2^31 and every partial
-        // sum stays < 2^31, so there is no u32 overflow and the result is identical to the u64
-        // form. The two `>> 8` consume 16 of the DIV_SHIFT bits; the last shift consumes the rest.
+        // Preserve the original reciprocal formula ((a * DIV_MUL) >> DIV_SHIFT) & MASK for
+        // custom widths too. Here a = (x << d) + (q + 1)/2 and DIV_MUL = floor(2^DIV_SHIFT / q).
+        // On Arm Cortex-M3 the reference u64 product compiles to UMULL/UMLAL, whose latency
+        // depends on the operand values (Arm 100165). The coefficient x can be secret during
+        // decapsulation. The 32x32->32 multiplies below (MUL/MLA) have fixed latency on that core.
+        // For d <= 15, a < 2^27. Multiply its three 9-bit limbs from low to high,
+        // carrying the high bits of each product into the next. Each limb is at most
+        // 511 and each carry is less than m, so each partial sum is below 512*m < 2^32.
+        // The two carry shifts account for 18 bits of DIV_SHIFT.
         const Q_HALF: u32 = (BaseField::QL + 1) >> 1;
         let m: u32 = Truncate::truncate(D::DIV_MUL);
         let a = (u32::from(self.0) << D::USIZE) + Q_HALF;
-        let mut t = (a & 0xff) * m;
-        t = (t >> 8) + ((a >> 8) & 0xff) * m;
-        t = (t >> 8) + (a >> 16) * m;
-        let y: u16 = Truncate::truncate(t >> (D::DIV_SHIFT - 16));
+        let mut t = (a & 0x1ff) * m;
+        t = (t >> 9) + ((a >> 9) & 0x1ff) * m;
+        t = (t >> 9) + (a >> 18) * m;
+        let y: u16 = Truncate::truncate(t >> (D::DIV_SHIFT - 18));
         self.0 = y & D::MASK;
         self
     }
 
-    // Equation 4.6: Decompress_d(x) = round((q / 2^d) x)
+    // FIPS 203 (4.8) defines Decompress_d(x) = round((q / 2^d) x).
     fn decompress<D: CompressionFactor>(&mut self) -> &Self {
         let x = u32::from(self.0);
         let y = ((x * BaseField::QL) + D::POW2_HALF) >> D::USIZE;
@@ -106,7 +105,7 @@ impl<K: ArraySize> Compress for Vector<K> {
 #[allow(clippy::integer_division_remainder_used, reason = "tests")]
 pub(crate) mod tests {
     use super::*;
-    use array::typenum::{U1, U4, U5, U6, U10, U11, U12};
+    use array::typenum::{U1, U2, U3, U4, U5, U6, U7, U8, U9, U10, U11, U12, U13, U14, U15};
     use num_rational::Ratio;
 
     fn rational_compress<D: CompressionFactor>(input: u16) -> u16 {
@@ -174,7 +173,7 @@ pub(crate) mod tests {
     }
 
     // Pin the constant-time refactor: the 32-bit `compress` must stay bit-identical to the
-    // original u64 Barrett-style formula for every field element and every d the crate uses.
+    // original u64 Barrett-style formula for every field element and every width from 1 to 15.
     fn compress_u64_reference<D: CompressionFactor>(x: u16) -> u16 {
         const Q_HALF: u64 = (BaseField::QLL + 1) >> 1;
         let x = u64::from(x);
@@ -230,11 +229,19 @@ pub(crate) mod tests {
     #[test]
     fn compress_constant_time_matches_reference() {
         compress_matches_reference::<U1>();
+        compress_matches_reference::<U2>();
+        compress_matches_reference::<U3>();
         compress_matches_reference::<U4>();
         compress_matches_reference::<U5>();
         compress_matches_reference::<U6>();
+        compress_matches_reference::<U7>();
+        compress_matches_reference::<U8>();
+        compress_matches_reference::<U9>();
         compress_matches_reference::<U10>();
         compress_matches_reference::<U11>();
         compress_matches_reference::<U12>();
+        compress_matches_reference::<U13>();
+        compress_matches_reference::<U14>();
+        compress_matches_reference::<U15>();
     }
 }
