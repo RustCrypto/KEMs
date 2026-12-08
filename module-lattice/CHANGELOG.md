@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.5 (2026-12-08)
+### Added
+- Add signed `i16` and `i32` Montgomery arithmetic for forward and inverse NTTs
+  and pointwise multiply-accumulate ([#427]).
+- Add pointwise polynomial products and vector dot products for fully split NTTs.
+  The typed methods require the new `FullySplitNtt` trait ([#435], [#436]).
+
+[#427]: https://github.com/RustCrypto/KEMs/pull/427
+[#435]: https://github.com/RustCrypto/KEMs/pull/435
+[#436]: https://github.com/RustCrypto/KEMs/pull/436
+
 ## 0.2.4 (2026-10-31)
 ### Changed
 - Bump `ctutils` to v0.4.5; MSRV 1.87 ([#405])
