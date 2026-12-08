@@ -28,8 +28,7 @@ pub(crate) fn pke_keygen<P: HqcParams>(seed_pke: &[u8]) -> (P::PkBuf, [u8; SEED_
     let mut ctx_dk = SeedExpander::new(seed_pke_dk);
     let mut y = P::VecN::zeroed();
     let mut x = P::VecN::zeroed();
-    sampling::sample_fixed_wt_rej(&mut ctx_dk, y.as_mut(), p.w, p);
-    sampling::sample_fixed_wt_rej(&mut ctx_dk, x.as_mut(), p.w, p);
+    sampling::sample_fixed_wt_rej_pair(&mut ctx_dk, y.as_mut(), x.as_mut(), p.w, p);
 
     // Sample h from ek seed
     let mut ctx_ek = SeedExpander::new(seed_pke_ek);
