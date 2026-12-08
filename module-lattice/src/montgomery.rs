@@ -3,7 +3,7 @@
 //! Lanes are `i16` (`R = 2^16`) or `i32` (`R = 2^32`). Reduction is multiply, shift and add only,
 //! with no secret-dependent select or branch. Kernels take and return canonical [`Elem`]s.
 
-use crate::algebra::{Elem, Field, NttPolynomial};
+use crate::algebra::{Elem, Field, FullySplitNtt, NttPolynomial};
 use array::{Array, typenum::U256};
 use core::fmt::Debug;
 use core::ops::{Add, BitAnd, Sub};
@@ -522,16 +522,23 @@ pub const fn pointwise_max_terms<F: MontgomeryField>() -> usize {
     ((<F::Lane as Lane>::LIMIT - 1) / (F::MONTGOMERY.q_i64 - 1)) as usize
 }
 
-/// `sum_j a[j] * b[j]` with pointwise products (FIPS 204 Algorithm 45 over a row). Not for
-/// FIPS 203, whose NTT needs a base-case multiply.
+/// `sum_j a[j] * b[j]` with pointwise products (FIPS 204 Algorithm 45 over a row).
 ///
 /// Each product is reduced, so there is no prepared copy and no wide accumulator.
+///
+/// ```compile_fail
+/// use module_lattice::NttPolynomial;
+/// use module_lattice::montgomery::{MontgomeryField, pointwise_multiply_accumulate};
+/// fn dot<F: MontgomeryField>(a: &[NttPolynomial<F>]) -> NttPolynomial<F> {
+///     pointwise_multiply_accumulate(a, a)
+/// }
+/// ```
 ///
 /// # Panics
 ///
 /// If the lengths differ or exceed [`pointwise_max_terms`].
 #[must_use]
-pub fn pointwise_multiply_accumulate<F: MontgomeryField>(
+pub fn pointwise_multiply_accumulate<F: MontgomeryField + FullySplitNtt>(
     a: &[NttPolynomial<F>],
     b: &[NttPolynomial<F>],
 ) -> NttPolynomial<F> {
@@ -565,7 +572,7 @@ mod tests {
     extern crate alloc;
 
     use super::*;
-    use crate::Truncate;
+    use crate::{MultiplyNtt, Truncate};
     use alloc::vec::Vec;
 
     crate::define_field!(KemField, u16, u32, u64, 3329);
@@ -593,6 +600,17 @@ mod tests {
             a - t * 8_380_417
         }
     }
+
+    impl MultiplyNtt for DsaField {
+        fn multiply_ntt(
+            lhs: &NttPolynomial<Self>,
+            rhs: &NttPolynomial<Self>,
+        ) -> NttPolynomial<Self> {
+            NttPolynomial::new(crate::ntt::pointwise_mul(lhs.0.as_ref(), rhs.0.as_ref()).into())
+        }
+    }
+
+    impl FullySplitNtt for DsaField {}
 
     const KEM_ZETAS: Zetas<i16, 128> = Zetas::<i16, 128>::new(KemField::MONTGOMERY, 17);
     const DSA_ZETAS: Zetas<i32, 256> = Zetas::<i32, 256>::new(DsaField::MONTGOMERY, 1753);
@@ -1004,7 +1022,10 @@ mod tests {
         check_ntt::<DsaField, 256>(&DSA_ZETAS, 1753, 0x6e74_7432_3536);
     }
 
-    fn check_pointwise<F: MontgomeryField>(a: &[NttPolynomial<F>], b: &[NttPolynomial<F>]) {
+    fn check_pointwise<F: MontgomeryField + FullySplitNtt>(
+        a: &[NttPolynomial<F>],
+        b: &[NttPolynomial<F>],
+    ) {
         let out = pointwise_multiply_accumulate(a, b);
         for i in 0..256 {
             let expected = a.iter().zip(b).fold(0i128, |acc, (a, b)| {
@@ -1019,7 +1040,7 @@ mod tests {
         }
     }
 
-    fn check_pointwise_field<F: MontgomeryField>(seed: u64) {
+    fn check_pointwise_field<F: MontgomeryField + FullySplitNtt>(seed: u64) {
         let mut rng = Rng::new(seed);
         let max = pointwise_max_terms::<F>();
         let top = NttPolynomial::new(Array::from_fn(|_| elem::<F>(q::<F>() - 1)));
@@ -1039,7 +1060,7 @@ mod tests {
 
     #[test]
     fn pointwise_multiply_accumulate_matches_reference() {
-        check_pointwise_field::<KemField>(0x7077_6d61_6331);
+        check_pointwise_field::<TinyField>(0x7077_6d61_6331);
         check_pointwise_field::<DsaField>(0x7077_6d61_6332);
     }
 
@@ -1072,6 +1093,18 @@ mod tests {
             a % 17
         }
     }
+
+    impl MultiplyNtt for TinyField {
+        fn multiply_ntt(
+            lhs: &NttPolynomial<Self>,
+            rhs: &NttPolynomial<Self>,
+        ) -> NttPolynomial<Self> {
+            NttPolynomial::new(crate::ntt::pointwise_mul(lhs.0.as_ref(), rhs.0.as_ref()).into())
+        }
+    }
+
+    /// Fixture only: the marker opens the pointwise API to the `i16` lane.
+    impl FullySplitNtt for TinyField {}
 
     /// `(2^15 - 1) / (17 - 1)`.
     const TINY_MAX_TERMS: usize = 2047;
