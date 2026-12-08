@@ -80,6 +80,7 @@ jobs:
       - run: cargo test --all-features
 
   checkct:
+    needs: set-msrv
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -88,6 +89,14 @@ jobs:
           directory: ml-kem
           timeout: 120
           jobs: 1
+      - name: Check Cortex-M3 Montgomery arithmetic
+        env:
+          MSRV: ${{ needs.set-msrv.outputs.msrv }}
+        run: |
+          for toolchain in "$MSRV" stable; do
+            rustup toolchain install "$toolchain" --profile minimal --target thumbv7m-none-eabi --component llvm-tools-preview
+            RUSTUP_TOOLCHAIN="$toolchain" ./checkct/cortex-m3/check.sh
+          done
 
   cross:
     needs: set-msrv
