@@ -5,13 +5,13 @@
 ///   in decapsulation (y).
 /// - `sample_vect`: uniform random vector via XOF.
 ///
-/// The fixed-weight samplers handle secret data (the decapsulation seed, and
-/// theta during the FO re-encryption), so their memory access pattern and
-/// control flow depend only on public parameters; see [`set_support`] and
+/// The modular sampler and the rejection sampler's fixed pass scan public
+/// lengths. The rare rejection fallback is variable-time. See
 /// [`sample_fixed_wt_rej_many`].
 use crate::params::{HqcParameters, MAX_W};
 use crate::shake::SeedExpander;
-use ctutils::{CtLt, CtSelect};
+use core::hint::black_box;
+use ctutils::Choice;
 use zeroize::Zeroize;
 
 /// Sample a random binary vector of n bits via XOF.
@@ -57,8 +57,7 @@ pub(crate) fn sample_fixed_wt_mod(
             rand_bytes[4 * i + 3],
         ]);
         // Modular mapping: pos = ((u * (n-i)) >> 32) + i
-        let n_minus_i = (p.n - i) as u64;
-        pos[i] = (((u as u64 * n_minus_i) >> 32) + i as u64) as u32;
+        pos[i] = mul_high(u, (p.n - i) as u32) + i as u32;
     }
 
     // Dedup (reference `vect_generate_random_support2`): for each i from
@@ -66,15 +65,17 @@ pub(crate) fn sample_fixed_wt_mod(
     // pos[i] = i (keep-last semantics — the direction matters for KAT
     // equivalence whenever a sampling collision occurs).
     for i in (0..weight.saturating_sub(1)).rev() {
-        let mut found = 0u32;
-        for j in (i + 1)..weight {
-            // Constant-time equality check
-            let diff = pos[j] ^ pos[i];
-            let is_zero = (diff as u64 | (diff as u64).wrapping_neg()) >> 63; // 1 if non-zero
-            found |= 1u32.wrapping_sub(is_zero as u32); // 1 if zero (equal)
+        let current = pos[i];
+        // The top bit survives the AND only if every difference is nonzero.
+        // Keep the full aggregate live until after all positions are read.
+        let mut different = u32::MAX;
+        for &later in &pos[i + 1..] {
+            let d = later ^ current;
+            different &= d | d.wrapping_neg();
         }
-        let mask = 0u32.wrapping_sub(found & 1);
-        pos[i] = (pos[i] & !mask) | (i as u32 & mask);
+        let different = black_box(different) as i32;
+        let keep = black_box((different >> 31) as u32);
+        pos[i] = i as u32 ^ ((current ^ i as u32) & keep);
     }
 
     // Set bits in output vector. Every position is < n, so it lands in the
@@ -87,31 +88,84 @@ pub(crate) fn sample_fixed_wt_mod(
     pos.zeroize();
 }
 
+/// High half of a 32-by-32-bit product. Long multiplies on Cortex-M3
+/// can have operand-dependent latency, so use 16-bit limbs on 32-bit Arm.
+#[inline]
+fn mul_high(a: u32, b: u32) -> u32 {
+    if cfg!(target_arch = "arm") {
+        mul_high_halves(a, b)
+    } else {
+        ((u64::from(a) * u64::from(b)) >> 32) as u32
+    }
+}
+
+#[inline]
+fn mul_high_halves(a: u32, b: u32) -> u32 {
+    let (a0, a1) = (a & 0xffff, a >> 16);
+    // Keep LLVM from reconstructing a long multiply in Barrett reduction.
+    // The multiplier b is a public parameter in both callers.
+    let (b0, b1) = (u32::from(black_box(b as u16)), b >> 16);
+    // Each cross product and its incoming 16-bit carry fit in a u32.
+    let cross1 = a1 * b0 + ((a0 * b0) >> 16);
+    let cross2 = a0 * b1 + (cross1 & 0xffff);
+    a1 * b1 + (cross1 >> 16) + (cross2 >> 16)
+}
+
 /// Barrett reduction: val mod n using precomputed reciprocal.
 ///
 /// Avoids variable-time `div` instruction. Uses `floor(2^32 / n)` as reciprocal.
 /// Requires val < n * (2^32 / n), which holds for val < 2^24 and n < 2^17.
 #[inline]
 fn barrett_reduce(val: u32, n: u32, reciprocal: u32) -> u32 {
-    let q = ((val as u64 * reciprocal as u64) >> 32) as u32;
+    let q = mul_high(val, reciprocal);
     let r = val.wrapping_sub(q.wrapping_mul(n));
-    // At most one correction needed: subtract n iff r >= n, selected
-    // branchlessly via ctutils (no compare-flag-dependent instruction).
-    r.wrapping_sub(u32::ct_select(&n, &0u32, r.ct_lt(&n)))
+    // The remainder is below 2*n. Add n back if the subtraction underflows.
+    let reduced = r.wrapping_sub(n);
+    reduced.wrapping_add(n & black_box(sign_mask(reduced)))
 }
 
-/// All-ones if `a == b`, else zero, by arithmetic only (no comparison flags).
-#[inline(always)]
-fn eq_mask(a: u64, b: u64) -> u64 {
+/// Expand the top bit to a mask. Hiding the full intermediate on 32-bit
+/// targets prevents LLVM from replacing a comparison with a branch.
+#[inline]
+fn sign_mask(value: u32) -> u32 {
+    let value = if cfg!(target_pointer_width = "64") {
+        value
+    } else {
+        black_box(value)
+    };
+    ((value as i32) >> 31) as u32
+}
+
+/// All ones if `a == b`, zero otherwise.
+#[inline]
+fn eq_mask(a: u32, b: u32) -> u32 {
     let d = a ^ b;
-    // (d | -d) has its top bit set iff d != 0.
-    ((d | d.wrapping_neg()) >> 63).wrapping_sub(1)
+    !sign_mask(d | d.wrapping_neg())
 }
 
-/// All-ones if `a < b`, else zero, for `a, b < 2^63`.
-#[inline(always)]
-fn lt_mask(a: u64, b: u64) -> u64 {
-    0u64.wrapping_sub(a.wrapping_sub(b) >> 63)
+/// All ones if `a < b`, for candidates and counters below 2^31.
+#[inline]
+fn lt_mask(a: u32, b: u32) -> u32 {
+    sign_mask(a.wrapping_sub(b))
+}
+
+/// Sign-extend a comparison mask to both halves of an output word.
+#[inline]
+fn widen_mask(mask: u32) -> u64 {
+    i64::from(mask as i32) as u64
+}
+
+/// Set one bit of a word without a secret-dependent wide-shift helper on
+/// 32-bit targets. Bits 0..4 select the bit and bit 5 selects the half.
+#[inline]
+fn word_bit(pos: u32) -> u64 {
+    if cfg!(target_pointer_width = "64") {
+        1u64 << (pos & 63)
+    } else {
+        let bit = 1u32 << (pos & 31);
+        let high = Choice::from_u32_lsb(pos >> 5).to_u32_mask();
+        u64::from(bit & !high) | (u64::from(bit & high) << 32)
+    }
 }
 
 /// Overwrite `v` with the vector whose set bits are `pos`.
@@ -124,8 +178,7 @@ fn set_support(v: &mut [u64], pos: &[u32]) {
     for (j, word) in v.iter_mut().enumerate() {
         let mut acc = 0u64;
         for &position in pos {
-            let position = u64::from(position);
-            acc |= eq_mask(position >> 6, j as u64) & (1u64 << (position & 0x3f));
+            acc |= widen_mask(eq_mask(position >> 6, j as u32)) & word_bit(position);
         }
         *word = acc;
     }
@@ -147,11 +200,9 @@ const REJ_MAX_CANDIDATES: usize = 2 * MAX_W + REJ_MARGIN;
 /// Sample a fixed-weight vector using rejection sampling (keygen and
 /// decapsulation).
 ///
-/// Reference commit 161cd4f semantics: reads exactly 3 bytes per candidate
-/// from the XOF, assembles them little-endian (`b0 | b1<<8 | b2<<16`),
-/// rejects candidates >= n_rej, Barrett-reduces, and skips duplicates,
-/// giving up on a vector after `16 * weight` candidates. Constant-time; see
-/// [`sample_fixed_wt_rej_many`].
+/// Read 24-bit little-endian candidates. Reject values at or above `n_rej`
+/// and skip duplicate positions after Barrett reduction. As in the previous
+/// Rust sampler, each vector has a limit of `16 * weight` attempts.
 pub(crate) fn sample_fixed_wt_rej(
     xof: &mut SeedExpander,
     v: &mut [u64],
@@ -161,27 +212,16 @@ pub(crate) fn sample_fixed_wt_rej(
     sample_fixed_wt_rej_many(xof, &mut [v], weight, p, weight + REJ_MARGIN);
 }
 
-/// Sample several fixed-weight vectors, one after another, from one XOF
-/// stream, exactly as calling the reference sampler once per vector would.
+/// Sample several fixed-weight vectors consecutively from the same XOF.
 ///
-/// The output and the XOF bytes consumed by the samples are identical to the
-/// reference's. The difference is how they are computed: the reference loop
-/// runs a secret number of times and writes the word a secret position falls
-/// in. Here `candidates` candidates (callers pass `outs.len() * weight +`
-/// [`REJ_MARGIN`], capped at [`REJ_MAX_CANDIDATES`]) are read in one
-/// squeeze, and every candidate is processed the same way: it is offered to
-/// every output vector, scanning every word of each, and a mask decides
-/// whether it is used (the vector is the one being filled, the candidate is
-/// below `n_rej`, and its bit was not yet set). The loop bounds and the
-/// addresses touched depend only on `candidates`, `outs.len()` and the vector
-/// length.
+/// Read `outs.len() * weight + REJ_MARGIN` candidates up front, then offer
+/// each candidate to every word of every output. A masked update inserts
+/// a valid, previously unseen position into the current vector.
 ///
-/// Only if the candidates run out before every vector is full, an event of
-/// probability below 2^-162 with [`REJ_MARGIN`], does it continue with the
-/// reference's variable-time loop on further XOF output, so the result is
-/// identical in that case too. The XOF is then left past the bytes read up
-/// front rather than just past the last candidate used; no caller reads the
-/// XOF after sampling.
+/// If the batch runs out before the vectors are full, resume the variable-time
+/// rejection loop. This happens with probability below 2^-162 for uniform
+/// draws and the production parameters. Reading ahead leaves the XOF past the
+/// entire batch. Callers consume no more bytes after the last vector.
 fn sample_fixed_wt_rej_many(
     xof: &mut SeedExpander,
     outs: &mut [&mut [u64]],
@@ -189,13 +229,7 @@ fn sample_fixed_wt_rej_many(
     p: &HqcParameters,
     candidates: usize,
 ) {
-    let n = p.n as u32;
-    let n_rej = u64::from(((1u32 << 24) / n) * n);
-    // Maximum attempt bound per vector, as in the reference (16x weight).
-    let max_iters = (16 * weight) as u64;
-    let vectors = outs.len() as u64;
     let words = p.vec_n_size_64;
-
     for v in outs.iter_mut() {
         let end = words.min(v.len());
         v[..end].fill(0);
@@ -206,61 +240,68 @@ fn sample_fixed_wt_rej_many(
     let rand_bytes = &mut rand_bytes[..3 * candidates];
     xof.get_bytes(rand_bytes);
 
-    // Secret state, only ever combined through masks.
-    let mut cur = 0u64; // vector being filled; `vectors` once all are full
-    let mut count = 0u64; // distinct positions in it so far
-    let mut iters = 0u64; // candidates it has consumed
-
-    for i in 0..candidates {
-        let b = 3 * i;
-        let val = u64::from(rand_bytes[b])
-            | (u64::from(rand_bytes[b + 1]) << 8)
-            | (u64::from(rand_bytes[b + 2]) << 16);
-        let active = lt_mask(cur, vectors);
-        let valid = lt_mask(val, n_rej);
-        let pos = u64::from(barrett_reduce(val as u32, n, p.barrett_recip));
-        let idx = pos >> 6;
-        let bit_mask = 1u64 << (pos & 0x3f);
-        let take = active & valid;
-
-        // The candidate's word, numbering the words of all output vectors one
-        // after another. Comparing each word's number against it, rather than
-        // gating each vector on `k == cur`, leaves LLVM no condition on `cur`
-        // alone to unswitch the scan on: with a per-vector gate it branched
-        // past the scan of every vector but the one being filled, revealing
-        // when each vector filled.
-        let target = cur * words as u64 + idx;
-        let mut already = 0u64;
-        for (k, v) in outs.iter_mut().enumerate() {
-            let base = (k * words) as u64;
-            let end = words.min(v.len());
-            for (j, word) in v[..end].iter_mut().enumerate() {
-                let hit = take & eq_mask(base + j as u64, target);
-                already |= *word & bit_mask & hit;
-                *word |= bit_mask & hit;
-            }
-        }
-        // `already` is either 0 or `bit_mask`; fold it to 0/1.
-        let is_new = take & eq_mask(already, 0);
-        count += is_new & 1;
-        iters += active & 1;
-        let done = active & (eq_mask(count, weight as u64) | eq_mask(iters, max_iters));
-        cur += done & 1;
-        count &= !done;
-        iters &= !done;
-    }
+    let (cur, mut count, mut iters) = rejection_pass(outs, weight, p, rand_bytes);
     rand_bytes.zeroize();
 
     // Probability below 2^-162: finish with the reference loop.
-    let cur = cur as usize;
     if cur < outs.len() {
-        let (mut count, mut iters) = (count as usize, iters as usize);
         for v in outs[cur..].iter_mut() {
             rej_continue(xof, v, weight, p, &mut count, &mut iters);
             count = 0;
             iters = 0;
         }
     }
+}
+
+/// Process the fixed batch of 24-bit candidates. Return the vector index,
+/// weight so far and attempts consumed, so the fallback can resume there.
+pub(super) fn rejection_pass(
+    outs: &mut [&mut [u64]],
+    weight: usize,
+    p: &HqcParameters,
+    candidates: &[u8],
+) -> (usize, usize, usize) {
+    let n = p.n as u32;
+    let n_rej = ((1u32 << 24) / n) * n;
+    let max_iters = (16 * weight) as u32;
+    let vectors = outs.len() as u32;
+    let words = p.vec_n_size_64;
+    let mut cur = 0u32;
+    let mut count = 0u32;
+    let mut iters = 0u32;
+
+    for bytes in candidates.chunks_exact(3) {
+        let val = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
+        let active = black_box(lt_mask(cur, vectors));
+        // Opaque masks keep LLVM from skipping the scan for an inactive
+        // vector or a rejected candidate.
+        let valid = black_box(lt_mask(val, n_rej));
+        let pos = barrett_reduce(val, n, p.barrett_recip);
+        let bit = word_bit(pos) & widen_mask(active & valid);
+        // Number the words of all vectors consecutively so LLVM cannot skip
+        // entire vectors based on cur. Two HQC-256 vectors total 1802 words.
+        let target = cur * words as u32 + (pos >> 6);
+        let mut inserted = 0u64;
+        for (k, v) in outs.iter_mut().enumerate() {
+            let base = (k * words) as u32;
+            let end = words.min(v.len());
+            for (j, word) in v[..end].iter_mut().enumerate() {
+                let mask = widen_mask(eq_mask(base + j as u32, target)) & bit;
+                inserted |= !*word & mask;
+                *word |= mask;
+            }
+        }
+        let halves = inserted as u32 | (inserted >> 32) as u32;
+        count += !eq_mask(halves, 0) & 1;
+        iters += active & 1;
+        let full = eq_mask(count, weight as u32) | eq_mask(iters, max_iters);
+        // Keep the conditional counter reset branch-free on Thumb-1.
+        let done = active & black_box(full);
+        cur += done & 1;
+        count &= !done;
+        iters &= !done;
+    }
+    (cur as usize, count as usize, iters as usize)
 }
 
 /// The reference rejection loop, resumed at `count` positions after `iters`
@@ -297,8 +338,7 @@ fn rej_continue(
     rand_bytes.zeroize();
 }
 
-/// Sample `y` then `x` for PKE key generation, as two consecutive
-/// [`sample_fixed_wt_rej`] calls on one XOF would, in one constant-time pass.
+/// Sample `y` then `x` for PKE key generation from the same stream.
 pub(crate) fn sample_fixed_wt_rej_pair(
     xof: &mut SeedExpander,
     y: &mut [u64],
@@ -508,7 +548,7 @@ mod tests {
         }
     }
 
-    /// The reference's 16 * weight attempt cap is kept, inside the
+    /// The original Rust sampler's 16 * weight attempt cap is kept in the
     /// constant-time pass and in the fallback: on a toy ring of n = 8, weight
     /// 9 can never be reached, so each vector stops after 144 candidates.
     #[test]
@@ -542,8 +582,37 @@ mod tests {
     }
 
     #[test]
+    fn rejection_pass_counts_only_stored_bits() {
+        let mut v = [0u64];
+        // Position 64 is outside this slice and position 63 is repeated.
+        let candidates = [64, 0, 0, 63, 0, 0, 63, 0, 0, 0, 0, 0];
+        let state = rejection_pass(&mut [&mut v], 2, &HQC_128, &candidates);
+        assert_eq!(state, (1, 0, 0));
+        assert_eq!(v, [1 << 63 | 1]);
+    }
+
+    #[test]
+    fn high_product_matches_widening_multiply() {
+        // Exercise carries between limbs, the public mapping factors and
+        // Barrett reciprocals, even on hosts with native wide multiplication.
+        let edges = [0, 1, 0xfffe, 0xffff, 0x10000, 0x10001, 0xff_ffff, u32::MAX];
+        for a in edges {
+            for b in edges.into_iter().chain(
+                LEVELS
+                    .iter()
+                    .flat_map(|p| [p.n as u32, (p.n - p.w_e) as u32, p.barrett_recip]),
+            ) {
+                assert_eq!(
+                    mul_high_halves(a, b),
+                    ((u64::from(a) * u64::from(b)) >> 32) as u32
+                );
+            }
+        }
+    }
+
+    #[test]
     fn masks() {
-        for (a, b) in [(0u64, 0u64), (1, 0), (0, 1), (900, 900), (1 << 40, 3)] {
+        for (a, b) in [(0u32, 0u32), (1, 0), (0, 1), (900, 900), (1 << 30, 3)] {
             assert_eq!(eq_mask(a, b), if a == b { !0 } else { 0 });
             assert_eq!(lt_mask(a, b), if a < b { !0 } else { 0 });
         }

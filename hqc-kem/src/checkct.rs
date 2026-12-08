@@ -18,3 +18,13 @@ pub fn gf_mul(lhs: u8, rhs: u8) -> u16 {
 pub fn gf_inverse(input: u8) -> u16 {
     gf256::gf_inverse(input.into())
 }
+
+/// Run the production rejection pass on two full-size HQC-128 vectors.
+pub fn rejection_pass_128(
+    y: &mut <Hqc128Params as HqcParams>::VecN,
+    x: &mut <Hqc128Params as HqcParams>::VecN,
+    candidates: &[u8],
+    weight: usize,
+) -> (usize, usize, usize) {
+    sampling::rejection_pass(&mut [y, x], weight, Hqc128Params::params(), candidates)
+}
