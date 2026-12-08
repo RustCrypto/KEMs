@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.5 (2026-12-08)
+### Security
+- Avoid operand-dependent timing in `Compress_d` on Arm Cortex-M3 by replacing the
+  long multiplication on a secret-derived coefficient with 32-bit multiplies ([47ea724]).
+
+### Changed
+- Speed up key generation, encapsulation, and decapsulation with 16-bit NTT arithmetic.
+  The default `alloc` feature also caches the expanded public matrix, using 2 KiB per key
+  for ML-KEM-512, 4.5 KiB for ML-KEM-768, and 8 KiB for ML-KEM-1024 ([#421]).
+- Check the derived encapsulation key and shared secret in the Wycheproof semi-expanded
+  decapsulation tests ([#430]).
+
+[#421]: https://github.com/RustCrypto/KEMs/pull/421
+[#430]: https://github.com/RustCrypto/KEMs/pull/430
+[47ea724]: https://github.com/RustCrypto/KEMs/commit/47ea7244fe5bb935ae580d7959a021197fa19a8e
+
 ## 0.3.4 (2026-10-31)
 ### Changed
 - Improve performance by sampling NTT coefficients block-wise from the XOF ([#387])
