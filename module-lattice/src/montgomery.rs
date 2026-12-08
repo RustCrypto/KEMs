@@ -43,7 +43,7 @@ pub trait Lane:
     /// All ones if negative, else zero.
     #[must_use]
     fn sign_mask(self) -> Self;
-    /// Full product.
+    /// Full product, without long multiplies on 32-bit targets.
     fn widening_mul(a: Self, b: Self) -> Self::Wide;
     /// `a * R^-1 mod q` in `(-q, q)`, for `|a| < q * 2^(BITS - 1)`.
     fn montgomery_reduce(a: Self::Wide, q: Self, qinv: Self) -> Self;
@@ -52,8 +52,36 @@ pub trait Lane:
     fn fqmul(a: Self, b: Self, b_qinv: Self, q: Self) -> Self;
 }
 
+/// Full product of two `i16` lanes: one 32-bit `MUL`.
+#[inline(always)]
+fn mul_i16(a: i16, b: i16) -> i32 {
+    i32::from(a) * i32::from(b)
+}
+
+/// Full product of two `i32` lanes. 32-bit targets avoid long multiplies (`SMULL`, `UMULL`),
+/// whose latency depends on the operands on Cortex-M3.
+#[inline(always)]
+fn mul_i32(a: i32, b: i32) -> i64 {
+    if cfg!(target_pointer_width = "64") {
+        i64::from(a) * i64::from(b)
+    } else {
+        mul_i32_halves(a, b)
+    }
+}
+
+/// `a * b` from 16-bit halves. Each partial product is exact in 32 bits.
+#[inline(always)]
+#[allow(clippy::cast_sign_loss, reason = "low halves are below 2^16")]
+fn mul_i32_halves(a: i32, b: i32) -> i64 {
+    let (a_hi, a_lo) = (a >> 16, a & 0xffff);
+    let (b_hi, b_lo) = (b >> 16, b & 0xffff);
+    let lo = (a_lo as u32) * (b_lo as u32);
+    let mid = i64::from(a_hi * b_lo) + i64::from(a_lo * b_hi);
+    (i64::from(a_hi * b_hi) << 32) + (mid << 16) + i64::from(lo)
+}
+
 macro_rules! impl_lane {
-    ($lane:ty, $unsigned:ty, $wide:ty) => {
+    ($lane:ty, $unsigned:ty, $wide:ty, $mul:ident) => {
         impl Lane for $lane {
             type Unsigned = $unsigned;
             type Wide = $wide;
@@ -80,7 +108,7 @@ macro_rules! impl_lane {
 
             #[inline(always)]
             fn widening_mul(a: Self, b: Self) -> $wide {
-                <$wide>::from(a) * <$wide>::from(b)
+                $mul(a, b)
             }
 
             #[inline(always)]
@@ -90,23 +118,21 @@ macro_rules! impl_lane {
             )]
             fn montgomery_reduce(a: $wide, q: Self, qinv: Self) -> Self {
                 let t = (a as $lane).wrapping_mul(qinv);
-                ((a - <$wide>::from(t) * <$wide>::from(q)) >> <$lane>::BITS) as $lane
+                ((a - $mul(t, q)) >> <$lane>::BITS) as $lane
             }
 
             #[inline(always)]
             #[allow(clippy::cast_possible_truncation, reason = "the high half fits")]
             fn fqmul(a: Self, b: Self, b_qinv: Self, q: Self) -> Self {
-                let mulhi = |x: $lane, y: $lane| {
-                    ((<$wide>::from(x) * <$wide>::from(y)) >> <$lane>::BITS) as $lane
-                };
+                let mulhi = |x: $lane, y: $lane| ($mul(x, y) >> <$lane>::BITS) as $lane;
                 mulhi(a, b) - mulhi(a.wrapping_mul(b_qinv), q)
             }
         }
     };
 }
 
-impl_lane!(i16, u16, i32);
-impl_lane!(i32, u32, i64);
+impl_lane!(i16, u16, i32, mul_i16);
+impl_lane!(i32, u32, i64, mul_i32);
 
 /// Montgomery constants for one modulus.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1069,6 +1095,48 @@ mod tests {
     fn pointwise_rejects_mismatched_lengths() {
         let a = [NttPolynomial::<DsaField>::new(Array::default())];
         let _ = pointwise_multiply_accumulate::<DsaField>(&a, &[]);
+    }
+
+    /// The product used on 32-bit targets, against the native one.
+    #[test]
+    fn mul_i32_halves_matches_native() {
+        let edges = [
+            i32::MIN,
+            i32::MIN + 1,
+            -65_537,
+            -65_536,
+            -65_535,
+            -32_769,
+            -32_768,
+            -1,
+            0,
+            1,
+            32_767,
+            32_768,
+            65_535,
+            65_536,
+            65_537,
+            i32::MAX - 1,
+            i32::MAX,
+        ];
+        for a in edges {
+            for b in edges {
+                assert_eq!(
+                    mul_i32_halves(a, b),
+                    i64::from(a) * i64::from(b),
+                    "{a} * {b}"
+                );
+            }
+        }
+        let mut rng = Rng::new(0x6d75_6c33_3200);
+        for _ in 0..1_000_000 {
+            let (a, b) = (rng.next_u64() as i32, (rng.next_u64() >> 32) as i32);
+            assert_eq!(
+                mul_i32_halves(a, b),
+                i64::from(a) * i64::from(b),
+                "{a} * {b}"
+            );
+        }
     }
 
     #[test]
