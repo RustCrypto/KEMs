@@ -47,6 +47,9 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(all(hqc_checkct, feature = "ecap"))]
+#[doc(hidden)]
+pub mod checkct;
 #[cfg(any(feature = "kgen", feature = "ecap", feature = "dcap"))]
 mod code;
 mod error;

@@ -56,6 +56,45 @@ jobs:
       - run: cargo test
       - run: cargo test --all-features
 
+  checkct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      CHECKCT_REV: 9d24b5e2c27d7c14f436d1f381d0f56f991ac60d
+    steps:
+      - uses: actions/checkout@v7
+      - name: Identify the runner image
+        run: echo "CHECKCT_IMAGE_OS=$ImageOS" >> "$GITHUB_ENV"
+      - name: Restore BINSEC from the ML-KEM checkct cache
+        id: binsec
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Keep the path and key in sync with the action pinned in ml-kem.yml.
+          path: ~/.cargo-checkct-opam
+          key: cargo-checkct-binsec-${{ runner.os }}-${{ runner.arch }}-${{ env.CHECKCT_IMAGE_OS }}-ocaml-5.4.1-binsec-0.11.3-unisim-0.0.14
+      - name: Report skipped checks on a cold cache
+        if: steps.binsec.outputs.cache-hit != 'true'
+        run: echo 'Skipped HQC checkct because the shared BINSEC installation was unavailable.' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Cache the pinned cargo-checkct executable
+        if: steps.binsec.outputs.cache-hit == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hqc-checkct/bin/cargo-checkct
+          key: hqc-cargo-checkct-${{ runner.os }}-${{ runner.arch }}-${{ env.CHECKCT_IMAGE_OS }}-${{ env.CHECKCT_REV }}
+      - name: Run cargo checkct
+        if: steps.binsec.outputs.cache-hit == 'true'
+        working-directory: hqc-kem/checkct
+        run: |
+          prefix="$HOME/.cache/hqc-checkct"
+          if [[ ! -x "$prefix/bin/cargo-checkct" ]]; then
+            (cd "$RUNNER_TEMP" && cargo +stable install --locked \
+              --git https://github.com/RustCrypto/cargo-checkct --rev "$CHECKCT_REV" --root "$prefix" cargo-checkct)
+          fi
+          rustup toolchain install
+          export OPAMROOT="$HOME/.cargo-checkct-opam"
+          export PATH="$prefix/bin:$OPAMROOT/checkct/bin:$PATH"
+          cargo checkct run --dir .. --checks control-flow,memory-access --timeout 10 --jobs 2
+
   cross:
     needs: set-msrv
     strategy:
