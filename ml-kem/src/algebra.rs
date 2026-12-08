@@ -137,6 +137,24 @@ where
     }))
 }
 
+/// Algorithm 6: `ByteDecode_12` on the 384 bytes of one polynomial.
+///
+/// Each value is reduced modulo `q`, as the algorithm requires for `d = 12`. The input can be a
+/// secret key, so the reduction is arithmetic.
+#[allow(clippy::cast_possible_wrap, reason = "Q is below 2^15")]
+pub(crate) fn byte_decode_12(bytes: &[u8]) -> NttPolynomial {
+    const Q: i16 = BaseField::Q as i16;
+    debug_assert_eq!(bytes.len(), 384);
+
+    // A 12-bit value less `q` is in `[-q, q)`.
+    let mut f = [0i16; 256];
+    for (pair, b) in f.chunks_exact_mut(2).zip(bytes.chunks_exact(3)) {
+        pair[0] = (i16::from(b[0]) | (i16::from(b[1] & 0xf) << 8)) - Q;
+        pair[1] = (i16::from(b[1] >> 4) | (i16::from(b[2]) << 4)) - Q;
+    }
+    NttPolynomial::new(montgomery::canonicalize(&f))
+}
+
 /// The Number Theoretic Transform (NTT) is a variant of the Discrete Fourier Transform (DFT)
 /// defined over a finite field that turns costly polynomial multiplications into simple
 /// coefficient-wise multiplications modulo a fixed prime.
@@ -646,6 +664,29 @@ mod test {
             }
         }
         (NttPolynomial::new(a), consumed)
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, reason = "the value is below 256")]
+    #[allow(clippy::integer_division_remainder_used, reason = "test inputs")]
+    fn byte_decode_12_of_every_value() {
+        use module_lattice::{Encode, EncodedPolynomial};
+
+        for offset in 0..4096u16 {
+            let values: [u16; 256] = core::array::from_fn(|i| (offset + 17 * i as u16) % 4096);
+            let mut encoded = EncodedPolynomial::<array::typenum::U12>::default();
+            for (bytes, pair) in encoded.chunks_exact_mut(3).zip(values.chunks_exact(2)) {
+                let packed = u32::from(pair[0]) | (u32::from(pair[1]) << 12);
+                bytes.copy_from_slice(&packed.to_le_bytes()[..3]);
+            }
+
+            let decoded = super::byte_decode_12(&encoded);
+            for (coefficient, value) in decoded.0.iter().zip(values) {
+                assert_eq!(coefficient.0, value % BaseField::Q);
+            }
+            let generic: NttPolynomial = Encode::<array::typenum::U12>::decode(&encoded);
+            assert_eq!(decoded, generic);
+        }
     }
 
     #[test]
