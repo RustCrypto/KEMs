@@ -16,6 +16,7 @@ fn try_from_roundtrip<P: HqcParams>() {
     assert_eq!(ek2.as_ref(), ek.as_ref());
     let dk2 = DecapsulationKey::<P>::try_from(dk.as_ref()).expect("correct-length sk accepted");
     assert_eq!(dk2.as_ref(), dk.as_ref());
+    assert_eq!(dk2.encapsulation_key(), &ek, "ek regenerated from the seed");
     let ct2 = Ciphertext::<P>::try_from(ct.as_ref()).expect("correct-length ct accepted");
     assert_eq!(ct2.as_ref(), ct.as_ref());
     let ss2 = SharedSecret::<P>::try_from(ss.as_ref()).expect("correct-length ss accepted");
@@ -39,6 +40,36 @@ fn try_from_roundtrip<P: HqcParams>() {
     assert!(DecapsulationKey::<P>::try_from(&dk.as_ref()[..P::SK_BYTES - 1]).is_err());
     assert!(Ciphertext::<P>::try_from(&ct.as_ref()[..P::CT_BYTES - 1]).is_err());
     assert!(SharedSecret::<P>::try_from(&ss.as_ref()[..31]).is_err());
+}
+
+/// Deserializing a decapsulation key reads the 32-byte seed and regenerates
+/// the encapsulation key from it.
+#[cfg(feature = "serde")]
+fn serde_decapsulation_key<P: HqcParams>() {
+    use serde::Deserialize;
+    use serde::de::value::{Error, StrDeserializer};
+
+    let (ek, dk) = HqcKem::<P>::generate_key_deterministic(&[0x42u8; 32]);
+    let hex_seed = hex::encode(dk.as_ref());
+    let dk2 = DecapsulationKey::<P>::deserialize(StrDeserializer::<Error>::new(&hex_seed))
+        .expect("32-byte seed accepted");
+    assert_eq!(dk2.as_ref(), dk.as_ref());
+    assert_eq!(dk2.encapsulation_key(), &ek, "ek regenerated from the seed");
+
+    for bad in [&hex_seed[..62], "00".repeat(33).as_str()] {
+        assert!(
+            DecapsulationKey::<P>::deserialize(StrDeserializer::<Error>::new(bad)).is_err(),
+            "wrong-length seed rejected"
+        );
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn serde_decapsulation_key_all_levels() {
+    serde_decapsulation_key::<hqc_kem::Hqc128Params>();
+    serde_decapsulation_key::<hqc_kem::Hqc192Params>();
+    serde_decapsulation_key::<hqc_kem::Hqc256Params>();
 }
 
 #[test]
@@ -107,15 +138,16 @@ fn implicit_rejection<P: HqcParams>() {
         );
     }
 
-    // Tampered dk_pke region yields a different secret for the honest ct.
+    // A different seed is a different key pair, so the honest ct is rejected.
     let mut bad_dk = dk.as_ref().to_vec();
-    bad_dk[P::PK_BYTES] ^= 0x01; // dk_pke first byte
+    bad_dk[0] ^= 0x01;
     let bad_dk = DecapsulationKey::<P>::try_from(bad_dk.as_slice()).expect("same length");
+    assert_ne!(bad_dk.encapsulation_key().as_ref(), ek.as_ref());
     let ss_wrong = bad_dk.decapsulate(&ct);
     assert_ne!(
         ss_wrong.as_ref(),
         ss_honest.as_ref(),
-        "tampered dk_pke must change output"
+        "tampered seed must change output"
     );
 }
 

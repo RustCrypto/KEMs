@@ -1,6 +1,6 @@
 /// HQC Public Key Encryption (PKE) operations.
 ///
-/// v5.0.0 PKE:
+/// v5.1.0 PKE:
 /// - keygen: I(seed_pke) → (seed_dk, seed_ek), sample y,x via rej, s = x + h*y
 /// - encrypt: sample r2,e,r1 via mod from theta, u = r1 + h*r2, v = encode(m) + s*r2 + e
 /// - decrypt: y from seed_dk, v - u*y, decode
