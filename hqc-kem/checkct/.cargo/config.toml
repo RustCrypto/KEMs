@@ -1,6 +1,9 @@
 [build]
+# Limit concurrent core builds for the freestanding targets.
+jobs = 3
 target = [
     "aarch64-unknown-none",
+    "riscv32i-unknown-none-elf",
     "riscv32imac-unknown-none-elf",
     "thumbv6m-none-eabi",
     "thumbv7m-none-eabi",
