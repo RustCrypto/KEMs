@@ -1,5 +1,6 @@
 [build]
 target = [
+    "riscv32i-unknown-none-elf",
     "riscv32imac-unknown-none-elf",
     "thumbv6m-none-eabi",
     "thumbv7em-none-eabihf",

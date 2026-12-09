@@ -52,10 +52,73 @@ pub trait Lane:
     fn fqmul(a: Self, b: Self, b_qinv: Self, q: Self) -> Self;
 }
 
-/// Full product of two `i16` lanes: one 32-bit `MUL`.
+// Rust versions that accept +zmmul without exposing it in cfg also take the
+// software path on Zmmul-only targets.
+#[allow(
+    unexpected_cfgs,
+    reason = "older rustc does not recognize zmmul in cfg"
+)]
+const USE_SOFT_MUL: bool = cfg!(all(
+    target_arch = "riscv32",
+    not(any(target_feature = "m", target_feature = "zmmul"))
+));
+
+/// Returns the low 32 bits of `a * b`.
+///
+/// On plain RV32I, use fixed-iteration shift-and-add multiplication. The
+/// compiler's software multiply (`__mulsi3`) can exit early on secret operands.
+#[must_use]
+#[inline(always)]
+pub const fn wrapping_mul_u32(a: u32, b: u32) -> u32 {
+    if USE_SOFT_MUL {
+        mul_u32_soft::<32>(a, b)
+    } else {
+        a.wrapping_mul(b)
+    }
+}
+
+// Keep one copy of the shift-and-add loop per operand width.
+#[inline(never)]
+const fn mul_u32_soft<const BITS: u32>(mut a: u32, mut b: u32) -> u32 {
+    let mut product = 0u32;
+    let mut bits = BITS;
+    while bits != 0 {
+        let mask = 0u32.wrapping_sub(a & 1);
+        product = product.wrapping_add(b & mask);
+        a >>= 1;
+        b <<= 1;
+        bits -= 1;
+    }
+    product
+}
+
+#[inline(always)]
+const fn mul_i32_low(a: i32, b: i32) -> i32 {
+    wrapping_mul_u32(a.cast_unsigned(), b.cast_unsigned()).cast_signed()
+}
+
+#[inline(always)]
+#[allow(
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    reason = "const conversion and reduction modulo 2^16"
+)]
+const fn mul_i16_low(a: i16, b: i16) -> i16 {
+    if USE_SOFT_MUL {
+        mul_u32_soft::<16>(a.cast_unsigned() as u32, b.cast_unsigned() as u32) as i16
+    } else {
+        a.wrapping_mul(b)
+    }
+}
+
+/// Full product of two signed 16-bit lanes.
 #[inline(always)]
 fn mul_i16(a: i16, b: i16) -> i32 {
-    i32::from(a) * i32::from(b)
+    if USE_SOFT_MUL {
+        mul_i32_low(i32::from(a), i32::from(b))
+    } else {
+        i32::from(a) * i32::from(b)
+    }
 }
 
 /// Full product of two `i32` lanes. 32-bit targets avoid long multiplies (`SMULL`, `UMULL`),
@@ -75,13 +138,13 @@ fn mul_i32(a: i32, b: i32) -> i64 {
 fn mul_i32_halves(a: i32, b: i32) -> i64 {
     let (a_hi, a_lo) = (a >> 16, a & 0xffff);
     let (b_hi, b_lo) = (b >> 16, b & 0xffff);
-    let lo = (a_lo as u32) * (b_lo as u32);
-    let mid = i64::from(a_hi * b_lo) + i64::from(a_lo * b_hi);
-    (i64::from(a_hi * b_hi) << 32) + (mid << 16) + i64::from(lo)
+    let lo = wrapping_mul_u32(a_lo as u32, b_lo as u32);
+    let mid = i64::from(mul_i32_low(a_hi, b_lo)) + i64::from(mul_i32_low(a_lo, b_hi));
+    (i64::from(mul_i32_low(a_hi, b_hi)) << 32) + (mid << 16) + i64::from(lo)
 }
 
 macro_rules! impl_lane {
-    ($lane:ty, $unsigned:ty, $wide:ty, $mul:ident) => {
+    ($lane:ty, $unsigned:ty, $wide:ty, $mul:ident, $mul_low:ident) => {
         impl Lane for $lane {
             type Unsigned = $unsigned;
             type Wide = $wide;
@@ -117,7 +180,7 @@ macro_rules! impl_lane {
                 reason = "mod R by design, and the quotient fits"
             )]
             fn montgomery_reduce(a: $wide, q: Self, qinv: Self) -> Self {
-                let t = (a as $lane).wrapping_mul(qinv);
+                let t = $mul_low(a as $lane, qinv);
                 ((a - $mul(t, q)) >> <$lane>::BITS) as $lane
             }
 
@@ -125,14 +188,14 @@ macro_rules! impl_lane {
             #[allow(clippy::cast_possible_truncation, reason = "the high half fits")]
             fn fqmul(a: Self, b: Self, b_qinv: Self, q: Self) -> Self {
                 let mulhi = |x: $lane, y: $lane| ($mul(x, y) >> <$lane>::BITS) as $lane;
-                mulhi(a, b) - mulhi(a.wrapping_mul(b_qinv), q)
+                mulhi(a, b) - mulhi($mul_low(a, b_qinv), q)
             }
         }
     };
 }
 
-impl_lane!(i16, u16, i32, mul_i16);
-impl_lane!(i32, u32, i64, mul_i32);
+impl_lane!(i16, u16, i32, mul_i16, mul_i16_low);
+impl_lane!(i32, u32, i64, mul_i32, mul_i32_low);
 
 /// Montgomery constants for one modulus.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,7 +248,7 @@ const fn bitrev(x: usize, bits: u32) -> usize {
 }
 
 macro_rules! impl_tables {
-    ($lane:ty, $unsigned:ty) => {
+    ($lane:ty, $unsigned:ty, $mul_low:ident) => {
         impl Params<$lane> {
             /// Constants for an odd prime `3 <= q < 2^(BITS - 2)`. Primality is not checked.
             ///
@@ -260,7 +323,7 @@ macro_rules! impl_tables {
             /// `b * q^-1 mod R`, for [`Lane::fqmul`].
             #[must_use]
             pub const fn qinv_multiple(self, b: $lane) -> $lane {
-                b.wrapping_mul(self.qinv)
+                $mul_low(b, self.qinv)
             }
         }
 
@@ -326,8 +389,8 @@ macro_rules! impl_tables {
     };
 }
 
-impl_tables!(i16, u16);
-impl_tables!(i32, u32);
+impl_tables!(i16, u16, mul_i16_low);
+impl_tables!(i32, u32, mul_i32_low);
 
 /// A prime field with signed Montgomery arithmetic.
 pub trait MontgomeryField: Field {
@@ -1095,6 +1158,38 @@ mod tests {
     fn pointwise_rejects_mismatched_lengths() {
         let a = [NttPolynomial::<DsaField>::new(Array::default())];
         let _ = pointwise_multiply_accumulate::<DsaField>(&a, &[]);
+    }
+
+    #[test]
+    fn mul_u32_soft_matches_native() {
+        fn check(a: u32, b: u32) {
+            assert_eq!(mul_u32_soft::<32>(a, b), a.wrapping_mul(b));
+            assert_eq!(
+                mul_u32_soft::<16>(a, b) as u16,
+                (a as u16).wrapping_mul(b as u16)
+            );
+        }
+        let edges = [
+            0,
+            1,
+            2,
+            u16::MAX.into(),
+            i32::MAX as u32,
+            1 << 31,
+            0xaaaa_aaaa,
+            u32::MAX,
+        ];
+        for a in edges {
+            for b in edges {
+                check(a, b);
+            }
+        }
+        let mut rng = Rng::new(3329);
+        for _ in 0..1024 {
+            let a = rng.next_u64() as u32;
+            let b = rng.next_u64() as u32;
+            check(a, b);
+        }
     }
 
     /// The product used on 32-bit targets, against the native one.

@@ -116,7 +116,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "ml-kem"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "hybrid-array",
  "kem",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "module-lattice"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "ctutils",
  "hybrid-array",
