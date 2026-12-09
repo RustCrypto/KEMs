@@ -64,21 +64,16 @@ pub(crate) fn sample_ntt(B: &mut impl XofReader) -> NttPolynomial {
 /// new number of coefficients (Algorithm 7, steps 3-15).
 fn rej_uniform(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
     for b in bytes.chunks_exact(3) {
-        if n == coeffs.len() {
-            break;
-        }
-
         let d1 = Int::from(b[0]) + ((Int::from(b[1]) & 0xf) << 8);
         let d2 = (Int::from(b[1]) >> 4) + (Int::from(b[2]) << 4);
 
-        if d1 < BaseField::Q {
-            coeffs[n] = Elem::new(d1);
-            n += 1;
-        }
-
-        if d2 < BaseField::Q && n < coeffs.len() {
-            coeffs[n] = Elem::new(d2);
-            n += 1;
+        for d in [d1, d2] {
+            let Some(slot) = coeffs.get_mut(n) else {
+                return n;
+            };
+            // A rejected candidate leaves its slot available for the next write.
+            *slot = Elem::new(d);
+            n += usize::from(d < BaseField::Q);
         }
     }
 
