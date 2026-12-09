@@ -74,11 +74,13 @@ fn compute_elp(sigma: &mut [u16], syndromes: &[u16], p: &HqcParameters) -> u16 {
         let deg_x = (mu as u16).wrapping_sub(pp);
         let deg_x_sigma_p = deg_x.wrapping_add(deg_sigma_p);
 
-        // mask1 = 0xFFFF if d != 0
-        let mask1 = 0u16.wrapping_sub((0u16.wrapping_sub(d)) >> 15);
-        // mask2 = 0xFFFF if deg_x_sigma_p > deg_sigma
-        let mask2 = 0u16.wrapping_sub(deg_sigma.wrapping_sub(deg_x_sigma_p) >> 15);
-        let mask12 = mask1 & mask2;
+        // 1 if d != 0
+        let d_nonzero = 0u16.wrapping_sub(d) >> 15;
+        // 1 if deg_x_sigma_p > deg_sigma
+        let deg_grows = deg_sigma.wrapping_sub(deg_x_sigma_p) >> 15;
+        // Build the mask through `Choice` so the compiler cannot turn the
+        // selects below back into a branch on secret data.
+        let mask12 = ctutils::Choice::from_u16_lsb(d_nonzero & deg_grows).to_u16_mask();
 
         deg_sigma ^= mask12 & (deg_x_sigma_p ^ deg_sigma);
 
