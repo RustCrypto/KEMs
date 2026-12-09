@@ -45,8 +45,11 @@ macro_rules! basic_bytes {
         impl<P: HqcParams> TryFrom<alloc::vec::Vec<u8>> for $name<P> {
             type Error = Error;
 
-            fn try_from(bytes: alloc::vec::Vec<u8>) -> Result<Self, Self::Error> {
-                Self::try_from(bytes.as_slice())
+            fn try_from(mut bytes: alloc::vec::Vec<u8>) -> Result<Self, Self::Error> {
+                let result = Self::try_from(bytes.as_slice());
+                // Wipe the buffer, including spare capacity, before it is freed.
+                bytes.zeroize();
+                result
             }
         }
 
@@ -63,8 +66,11 @@ macro_rules! basic_bytes {
         impl<P: HqcParams> TryFrom<alloc::boxed::Box<[u8]>> for $name<P> {
             type Error = Error;
 
-            fn try_from(bytes: alloc::boxed::Box<[u8]>) -> Result<Self, Self::Error> {
-                Self::try_from(bytes.as_ref())
+            fn try_from(mut bytes: alloc::boxed::Box<[u8]>) -> Result<Self, Self::Error> {
+                let result = Self::try_from(bytes.as_ref());
+                // Wipe the buffer before it is freed.
+                bytes.zeroize();
+                result
             }
         }
 
