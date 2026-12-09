@@ -114,8 +114,13 @@ where
         Encode::<U12>::encode(p)
     }
 
+    #[inline(never)]
     fn decode_u12(v: &EncodedNttVector<Self>) -> NttVector<Self::K> {
-        NttVector::new(Array::from_fn(|i| byte_decode_12(&v[384 * i..][..384])))
+        let mut out = NttVector::<Self::K>::default();
+        for (polynomial, bytes) in out.0.iter_mut().zip(v.chunks_exact(384)) {
+            byte_decode_12(bytes, polynomial);
+        }
+        out
     }
 
     fn concat_ct(u: EncodedU<Self>, v: EncodedV<Self>) -> Ciphertext<Self> {
