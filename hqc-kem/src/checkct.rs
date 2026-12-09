@@ -1,6 +1,9 @@
 use crate::params::Buffer;
 use crate::{Hqc128Params, HqcParams, gf256, sampling, shake::SeedExpander};
 
+pub use crate::reed_muller::rm_find_peak_128;
+pub use crate::reed_solomon::rs_error_locator;
+
 /// Sample a full HQC-128 encryption vector from a secret theta.
 pub fn sample_fixed_wt_mod_128(theta: &[u8; 32]) -> <Hqc128Params as HqcParams>::VecN {
     let p = Hqc128Params::params();

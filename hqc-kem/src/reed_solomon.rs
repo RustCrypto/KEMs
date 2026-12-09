@@ -29,6 +29,18 @@ pub(crate) fn reed_solomon_encode(cdw: &mut [u8], msg: &[u8], p: &HqcParameters)
     cdw[p.n1 - p.k..p.n1].copy_from_slice(&msg[..p.k]);
 }
 
+/// Compute an error locator from four GF(256) syndromes.
+#[cfg(hqc_checkct)]
+pub fn rs_error_locator(syndromes: &[u16; 4]) -> [u16; 3] {
+    let p = HqcParameters {
+        delta: 2,
+        ..crate::params::HQC_128
+    };
+    let mut sigma = [0; 3];
+    let _ = compute_elp(&mut sigma, syndromes, &p);
+    sigma
+}
+
 /// Compute 2*delta syndromes.
 #[allow(clippy::needless_range_loop)] // indices used in arithmetic matching FIPS spec
 fn compute_syndromes(syndromes: &mut [u16], cdw: &[u8], p: &HqcParameters) {
@@ -74,11 +86,13 @@ fn compute_elp(sigma: &mut [u16], syndromes: &[u16], p: &HqcParameters) -> u16 {
         let deg_x = (mu as u16).wrapping_sub(pp);
         let deg_x_sigma_p = deg_x.wrapping_add(deg_sigma_p);
 
-        // mask1 = 0xFFFF if d != 0
-        let mask1 = 0u16.wrapping_sub((0u16.wrapping_sub(d)) >> 15);
-        // mask2 = 0xFFFF if deg_x_sigma_p > deg_sigma
-        let mask2 = 0u16.wrapping_sub(deg_sigma.wrapping_sub(deg_x_sigma_p) >> 15);
-        let mask12 = mask1 & mask2;
+        // 1 if d != 0
+        let d_nonzero = 0u16.wrapping_sub(d) >> 15;
+        // 1 if deg_x_sigma_p > deg_sigma
+        let deg_grows = deg_sigma.wrapping_sub(deg_x_sigma_p) >> 15;
+        // Build the mask through `Choice` so the compiler cannot turn the
+        // selects below back into a branch on secret data.
+        let mask12 = ctutils::Choice::from_u16_lsb(d_nonzero & deg_grows).to_u16_mask();
 
         deg_sigma ^= mask12 & (deg_x_sigma_p ^ deg_sigma);
 
@@ -110,14 +124,14 @@ fn compute_z_poly(z: &mut [u16], sigma: &[u16], degree: u16, syndromes: &[u16], 
     z[0] = 1;
 
     for i in 1..=delta {
-        let mask = 0u16.wrapping_sub(((i as u16).wrapping_sub(degree.wrapping_add(1))) >> 15);
+        let mask = ctutils::Choice::from_u16_le(i as u16, degree).to_u16_mask();
         z[i] = mask & sigma[i];
     }
 
     z[1] ^= syndromes[0];
 
     for i in 2..=delta {
-        let mask = 0u16.wrapping_sub(((i as u16).wrapping_sub(degree.wrapping_add(1))) >> 15);
+        let mask = ctutils::Choice::from_u16_le(i as u16, degree).to_u16_mask();
         z[i] ^= mask & syndromes[i - 1];
         for j in 1..i {
             z[i] ^= mask & gf_mul(sigma[j], syndromes[i - j - 1]);
