@@ -16,6 +16,9 @@ mod algebra;
 /// Packing of polynomials into coefficients with a specified number of bits.
 mod encoding;
 
+/// Fixed-width coefficients and their packed polynomial and vector encodings.
+mod fixed_width;
+
 /// Support for optional heap offload gated on the `alloc` feature.
 mod maybe_box;
 
@@ -33,6 +36,10 @@ pub use algebra::{
 pub use encoding::{
     ArraySize, DecodedValue, Encode, EncodedPolynomial, EncodedPolynomialSize, EncodedVector,
     EncodedVectorSize, EncodingSize, VectorEncodingSize, byte_decode, byte_encode,
+};
+pub use fixed_width::{
+    FixedWidthInt, FixedWidthPolynomial, FixedWidthSize, FixedWidthVector, decode_fixed_width,
+    encode_fixed_width,
 };
 pub use maybe_box::MaybeBox;
 pub use truncate::Truncate;

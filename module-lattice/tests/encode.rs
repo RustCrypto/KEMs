@@ -5,7 +5,7 @@
 
 use array::{
     Array, ArraySize,
-    sizes::{U1, U2, U3, U4, U5, U6, U8, U10, U11, U12, U256},
+    sizes::{U1, U2, U3, U4, U5, U6, U8, U10, U11, U12, U16, U256},
     typenum::{Mod, Zero},
 };
 use core::{fmt::Debug, ops::Rem};
@@ -14,8 +14,8 @@ use getrandom::{
     rand_core::{Rng, UnwrapErr},
 };
 use module_lattice::{
-    Elem, Encode, EncodedPolynomial, EncodedVector, EncodingSize, Field, NttPolynomial, NttVector,
-    Polynomial, Vector, byte_decode, byte_encode,
+    Elem, Encode, EncodedPolynomial, EncodedVector, EncodingSize, Field, FixedWidthInt,
+    FixedWidthVector, NttPolynomial, NttVector, Polynomial, Vector, byte_decode, byte_encode,
 };
 
 // Field used by ML-KEM.
@@ -130,6 +130,64 @@ fn byte_codec_12_mod() {
 
     let actual_decoded = byte_decode::<KyberField, U12>(&encoded);
     assert_eq!(actual_decoded, decoded);
+}
+
+#[test]
+fn fixed_width_int_reduces_to_its_width() {
+    assert_eq!(FixedWidthInt::<KyberField, U4>::new(0x10).value(), 0);
+    assert_eq!(FixedWidthInt::<KyberField, U4>::new(0x2f).value(), 15);
+    assert_eq!(
+        FixedWidthInt::<KyberField, U16>::new(0xffff).value(),
+        0xffff
+    );
+}
+
+#[test]
+fn fixed_width_polynomial_preserves_24_bits_in_u32() {
+    use array::typenum::U24;
+    use module_lattice::FixedWidthPolynomial;
+
+    module_lattice::define_field!(DilithiumField, u32, u64, u128, 8_380_417);
+    let mut poly = FixedWidthPolynomial::<DilithiumField, U24>::default();
+    poly.0[0] = FixedWidthInt::new(0x01_0000);
+    poly.0[255] = FixedWidthInt::new(0xff_ffff);
+
+    let bytes = poly.encode();
+    assert_eq!(&bytes[..3], &[0, 0, 1]);
+    assert_eq!(&bytes[bytes.len() - 3..], &[0xff; 3]);
+    assert_eq!(FixedWidthPolynomial::decode(&bytes), poly);
+}
+
+#[cfg(feature = "ctutils")]
+#[test]
+fn fixed_width_ct_eq() {
+    use module_lattice::ctutils::CtEq;
+
+    let a = FixedWidthVector::<KyberField, U2, U12>::default();
+    assert!(bool::from(a.ct_eq(&a)));
+    for (i, j) in [(0, 0), (1, 255)] {
+        let mut b = a.clone();
+        b.0[i].0[j] = FixedWidthInt::new(4095);
+        assert!(!bool::from(a.0[i].0[j].ct_eq(&b.0[i].0[j])));
+        assert!(!bool::from(a.0[i].ct_eq(&b.0[i])));
+        assert!(!bool::from(a.ct_eq(&b)));
+    }
+}
+
+#[test]
+fn fixed_width_12_bit_vector_round_trip() {
+    let mut bytes = EncodedVector::<U12, U2>::default();
+    let (first, second) = bytes.split_at_mut(384);
+    for pair in first.chunks_exact_mut(3) {
+        pair.copy_from_slice(&[0x00, 0x1d, 0xd0]); // 3328 and 3329
+    }
+    second.fill(0xff);
+
+    let decoded = FixedWidthVector::<KyberField, U2, U12>::decode(&bytes);
+    assert_eq!(decoded.0[0].0[0].value(), 3328);
+    assert_eq!(decoded.0[0].0[1].value(), 3329);
+    assert_eq!(decoded.0[1].0[0].value(), 4095);
+    assert_eq!(decoded.encode(), bytes);
 }
 
 #[test]

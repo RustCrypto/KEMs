@@ -2,16 +2,19 @@ use crate::B32;
 use crate::algebra::{
     Ntt, NttInverse, NttMatrix, NttVector, Polynomial, Vector, matrix_multiply, matrix_sample_ntt,
     matrix_transpose_multiply, multiply_accumulate, ntt_vector_add, poly_add, poly_sub, prepare,
-    sample_poly_cbd, sample_poly_vec_cbd, vector_add,
+    sample_poly_cbd, sample_poly_vec_cbd,
 };
-use crate::compress::Compress;
+use crate::compress::{compress_encode, decode_decompress};
 use crate::crypto::{G, PRF};
 use crate::param::{EncodedDecryptionKey, EncodedEncryptionKey, PkeParams};
-use array::typenum::{U1, Unsigned};
+use array::{
+    Array,
+    typenum::{U1, Unsigned},
+};
 use core::fmt;
 use kem::{Ciphertext, InvalidKey};
 use module_lattice::{
-    Encode,
+    VectorEncodingSize,
     ctutils::{Choice, CtEq},
 };
 
@@ -107,16 +110,12 @@ where
     pub(crate) fn decrypt(&self, ciphertext: &Ciphertext<P>) -> B32 {
         let (c1, c2) = P::split_ct(ciphertext);
 
-        let mut u: Vector<P::K> = Encode::<P::Du>::decode(c1);
-        u.decompress::<P::Du>();
-
-        let mut v: Polynomial = Encode::<P::Dv>::decode(c2);
-        v.decompress::<P::Dv>();
-
-        let u_hat = u.ntt();
+        let u_hat =
+            NttVector::new(P::Du::unflatten(c1).map(|enc| decode_decompress::<P::Du>(enc).ntt()));
         let sTu = multiply_accumulate(&self.s_hat, &prepare(&u_hat)).ntt_inverse();
-        let mut w = poly_sub(&v, &sTu);
-        Encode::<U1>::encode(w.compress::<U1>())
+        let v = decode_decompress::<P::Dv>(c2);
+        let w = poly_sub(&v, &sTu);
+        compress_encode::<U1>(&w)
     }
 
     /// Represent this decryption key as a byte array `(s_hat)`
@@ -187,24 +186,23 @@ where
         let A_hat = &matrix_sample_ntt::<P::K>(&self.rho, false);
 
         let r = sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0);
-        let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8);
-
-        let prf_output = PRF::<P::Eta2>(randomness, 2 * P::K::U8);
-        let e2: Polynomial = sample_poly_cbd::<P::Eta2>(&prf_output);
-
         let r_hat: NttVector<P::K> = r.ntt();
         let r_hat = prepare(&r_hat);
-        let ATr: Vector<P::K> = matrix_transpose_multiply(&A_hat.0, &r_hat).ntt_inverse();
-        let mut u = vector_add(&ATr, &e1);
 
-        let mut mu: Polynomial = Encode::<U1>::decode(message);
-        mu.decompress::<U1>();
+        // Finish the vector half of the ciphertext before building the scalar half.
+        let ATr_hat = matrix_transpose_multiply(&A_hat.0, &r_hat);
+        let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8);
+        let c1 = P::Du::flatten(Array::from_fn(|i| {
+            let u = poly_add(&ATr_hat.0[i].ntt_inverse(), &e1.0[i]);
+            compress_encode::<P::Du>(&u)
+        }));
 
         let tTr: Polynomial = multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse();
-        let mut v = poly_add(&poly_add(&tTr, &e2), &mu);
-
-        let c1 = Encode::<P::Du>::encode(u.compress::<P::Du>());
-        let c2 = Encode::<P::Dv>::encode(v.compress::<P::Dv>());
+        let prf_output = PRF::<P::Eta2>(randomness, 2 * P::K::U8);
+        let e2 = sample_poly_cbd::<P::Eta2>(&prf_output);
+        let mu = decode_decompress::<U1>(message);
+        let v = poly_add(&poly_add(&tTr, &e2), &mu);
+        let c2 = compress_encode::<P::Dv>(&v);
         P::concat_ct(c1, c2)
     }
 
