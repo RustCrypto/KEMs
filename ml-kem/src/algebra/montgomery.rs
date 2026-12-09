@@ -9,6 +9,8 @@ use module_lattice::{
 
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
 
+// TODO: remove `target_feature = "sse2"` after the compiler is improved, see:
+// https://github.com/rust-lang/rust/issues/160301
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     target_feature = "sse2"
