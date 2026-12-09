@@ -9,6 +9,9 @@ use module_lattice::{
 
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+cpufeatures::new!(avx2_cpuid, "avx2");
+
 impl MontgomeryField for BaseField {
     type Lane = i16;
 
@@ -102,6 +105,26 @@ pub(crate) struct PreparedNtt {
 
 impl PreparedNtt {
     pub(crate) fn new(b: &NttPolynomial) -> Self {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[allow(unsafe_code)]
+        {
+            #[target_feature(enable = "avx2")]
+            unsafe fn new_avx2(b: &NttPolynomial) -> PreparedNtt {
+                PreparedNtt::new_inner(b)
+            }
+
+            if avx2_cpuid::get() {
+                // SAFETY: AVX2 support was detected above.
+                return unsafe { new_avx2(b) };
+            }
+        }
+
+        Self::new_inner(b)
+    }
+
+    // Compile the same arithmetic in both the baseline and AVX2 callers.
+    #[inline(always)]
+    fn new_inner(b: &NttPolynomial) -> Self {
         const R2_QINV: i16 = BaseField::MONTGOMERY.qinv_multiple(R2);
         let mut out = Self {
             b0: [0; 128],
@@ -137,6 +160,30 @@ pub(crate) fn multiply_accumulate<K: ArraySize>(
 
 /// Sum of products of at most four `(a, b)` pairs.
 fn accumulate<'a>(
+    terms: impl Iterator<Item = (&'a NttPolynomial, &'a PreparedNtt)>,
+) -> NttPolynomial {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[allow(unsafe_code)]
+    {
+        #[target_feature(enable = "avx2")]
+        unsafe fn accumulate_avx2<'a>(
+            terms: impl Iterator<Item = (&'a NttPolynomial, &'a PreparedNtt)>,
+        ) -> NttPolynomial {
+            accumulate_inner(terms)
+        }
+
+        if avx2_cpuid::get() {
+            // SAFETY: AVX2 support was detected above.
+            return unsafe { accumulate_avx2(terms) };
+        }
+    }
+
+    accumulate_inner(terms)
+}
+
+// Compile the same arithmetic in both the baseline and AVX2 callers.
+#[inline(always)]
+fn accumulate_inner<'a>(
     terms: impl Iterator<Item = (&'a NttPolynomial, &'a PreparedNtt)>,
 ) -> NttPolynomial {
     let mut c0 = [0i32; 128];
@@ -225,6 +272,41 @@ mod tests {
         }
     }
 
+    /// Exercise both versions on AVX2 hosts, including every supported vector length.
+    #[test]
+    fn dispatch_matches_portable() {
+        use super::super::test::pseudo_random_poly;
+        use array::typenum::{U1, U2, U3, U4};
+
+        fn check<K: ArraySize>() {
+            for seed in 0..64 {
+                let a: NttVector<K> = NttVector::new(Array::from_fn(|i| {
+                    NttPolynomial::new(pseudo_random_poly(seed * 8 + i as u64))
+                }));
+                let b: NttVector<K> = NttVector::new(Array::from_fn(|i| {
+                    NttPolynomial::new(pseudo_random_poly(seed * 8 + 4 + i as u64))
+                }));
+                let prepared = prepare(&b);
+                let portable: Array<PreparedNtt, K> =
+                    Array::from_fn(|i| PreparedNtt::new_inner(&b.0[i]));
+                for (actual, expected) in prepared.iter().zip(portable.iter()) {
+                    assert_eq!(actual.b0, expected.b0);
+                    assert_eq!(actual.b1, expected.b1);
+                    assert_eq!(actual.b1_gamma, expected.b1_gamma);
+                }
+                assert_eq!(
+                    multiply_accumulate(&a, &prepared),
+                    accumulate_inner(a.0.iter().zip(portable.iter()))
+                );
+            }
+        }
+
+        check::<U1>();
+        check::<U2>();
+        check::<U3>();
+        check::<U4>();
+    }
+
     /// Largest possible sums stay inside the Montgomery domain.
     #[test]
     fn multiply_accumulate_extremes() {
@@ -238,9 +320,12 @@ mod tests {
             let v: NttVector<U4> = NttVector::new(Array::from_fn(|_| {
                 NttPolynomial::new(Array::from_fn(|_| b))
             }));
-            let fast = multiply_accumulate(&a, &prepare(&v));
+            let prepared = prepare(&v);
+            let fast = multiply_accumulate(&a, &prepared);
+            let portable = accumulate_inner(a.0.iter().zip(prepared.iter()));
             let slow = super::super::test::multiply_accumulate_reference(&a, &v);
             assert_eq!(fast, slow);
+            assert_eq!(portable, slow);
         }
     }
 }

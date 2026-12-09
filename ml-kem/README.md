@@ -30,6 +30,12 @@ In summary, ML-KEM stands at the forefront of post-quantum cryptography, offerin
 and efficiency in key encapsulation mechanisms to safeguard sensitive communications in an era where
 quantum computers potentially pose a looming threat.
 
+## Hardware acceleration
+
+On `x86` and `x86_64`, ML-KEM detects AVX2 at runtime for NTT-domain operand preparation
+and multiply-accumulate. The default build supports both AVX2 and the portable fallback,
+including in `no_std` applications.
+
 ## Features
 
 The following features are provided by this crate:
