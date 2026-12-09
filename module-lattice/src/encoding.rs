@@ -6,7 +6,6 @@ use core::fmt::Debug;
 use core::ops::{Div, Mul, Rem};
 
 use super::algebra::{Elem, Field, NttPolynomial, NttVector, Polynomial, Vector};
-use super::fixed_width::FixedWidthInt;
 use super::truncate::Truncate;
 
 /// An array length with other useful properties
@@ -92,12 +91,20 @@ pub fn byte_encode<F: Field, D: EncodingSize>(vals: &DecodedValue<F>) -> Encoded
     pack::<D, _>(vals, |x| x.0.into())
 }
 
+fn packing_bytes<D: EncodingSize>() -> usize {
+    const {
+        let bytes = D::ByteStep::USIZE;
+        assert!(bytes <= size_of::<u128>(), "packing group exceeds u128");
+        bytes
+    }
+}
+
 pub(crate) fn pack<D: EncodingSize, T>(
     vals: &Array<T, U256>,
     value: impl Fn(&T) -> u128,
 ) -> EncodedPolynomial<D> {
     let val_step = D::ValueStep::USIZE;
-    let byte_step = D::ByteStep::USIZE;
+    let byte_step = packing_bytes::<D>();
 
     let mut bytes = EncodedPolynomial::<D>::default();
 
@@ -119,8 +126,8 @@ pub(crate) fn pack<D: EncodingSize, T>(
 /// FIPS 203: Algorithm 6 `ByteDecode_d(F)`.
 /// FIPS 204: Algorithm 18 `SimpleBitUnpack`
 pub fn byte_decode<F: Field, D: EncodingSize>(bytes: &EncodedPolynomial<D>) -> DecodedValue<F> {
-    unpack::<F, D, _>(bytes, |x| {
-        let val = x.value();
+    unpack::<D, _>(bytes, |x| {
+        let val = F::Int::truncate(x);
         // FIPS 203 ByteDecode_12 uses q = 3329. A 12-bit value is below 2q.
         Elem::new(if D::USIZE == 12 {
             F::small_reduce(val)
@@ -130,12 +137,13 @@ pub fn byte_decode<F: Field, D: EncodingSize>(bytes: &EncodedPolynomial<D>) -> D
     })
 }
 
-pub(crate) fn unpack<F: Field, D: EncodingSize, T: Default>(
+pub(crate) fn unpack<D: EncodingSize, T: Default>(
     bytes: &EncodedPolynomial<D>,
-    from_coefficient: impl Fn(FixedWidthInt<F, D>) -> T,
+    from_bits: impl Fn(u128) -> T,
 ) -> Array<T, U256> {
     let val_step = D::ValueStep::USIZE;
-    let byte_step = D::ByteStep::USIZE;
+    let byte_step = packing_bytes::<D>();
+    let mask = 1u128.unbounded_shl(D::U32).wrapping_sub(1);
 
     let mut vals = Array::<T, U256>::default();
 
@@ -147,8 +155,7 @@ pub(crate) fn unpack<F: Field, D: EncodingSize, T: Default>(
 
         let x = u128::from_le_bytes(xb);
         for (j, vj) in v.iter_mut().enumerate() {
-            let val = F::Int::truncate(x >> (D::USIZE * j));
-            *vj = from_coefficient(FixedWidthInt::new(val));
+            *vj = from_bits((x >> (D::USIZE * j)) & mask);
         }
     }
 

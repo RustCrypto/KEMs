@@ -143,6 +143,38 @@ fn fixed_width_int_reduces_to_its_width() {
 }
 
 #[test]
+fn fixed_width_polynomial_preserves_24_bits_in_u32() {
+    use array::typenum::U24;
+    use module_lattice::FixedWidthPolynomial;
+
+    module_lattice::define_field!(DilithiumField, u32, u64, u128, 8_380_417);
+    let mut poly = FixedWidthPolynomial::<DilithiumField, U24>::default();
+    poly.0[0] = FixedWidthInt::new(0x01_0000);
+    poly.0[255] = FixedWidthInt::new(0xff_ffff);
+
+    let bytes = poly.encode();
+    assert_eq!(&bytes[..3], &[0, 0, 1]);
+    assert_eq!(&bytes[bytes.len() - 3..], &[0xff; 3]);
+    assert_eq!(FixedWidthPolynomial::decode(&bytes), poly);
+}
+
+#[cfg(feature = "ctutils")]
+#[test]
+fn fixed_width_ct_eq() {
+    use module_lattice::ctutils::CtEq;
+
+    let a = FixedWidthVector::<KyberField, U2, U12>::default();
+    assert!(bool::from(a.ct_eq(&a)));
+    for (i, j) in [(0, 0), (1, 255)] {
+        let mut b = a.clone();
+        b.0[i].0[j] = FixedWidthInt::new(4095);
+        assert!(!bool::from(a.0[i].0[j].ct_eq(&b.0[i].0[j])));
+        assert!(!bool::from(a.0[i].ct_eq(&b.0[i])));
+        assert!(!bool::from(a.ct_eq(&b)));
+    }
+}
+
+#[test]
 fn fixed_width_12_bit_vector_round_trip() {
     let mut bytes = EncodedVector::<U12, U2>::default();
     let (first, second) = bytes.split_at_mut(384);

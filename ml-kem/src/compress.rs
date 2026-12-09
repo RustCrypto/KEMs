@@ -1,7 +1,9 @@
-use crate::algebra::{BaseField, Elem, Polynomial, Vector};
+use crate::algebra::{BaseField, Elem, Polynomial};
 use module_lattice::{
-    ArraySize, EncodingSize, Field, FixedWidthInt, FixedWidthPolynomial, FixedWidthVector,
-    Truncate, montgomery::wrapping_mul_u32,
+    EncodedPolynomial, EncodingSize, Field, FixedWidthInt, Truncate,
+    ctutils::{Choice, CtSelect},
+    decode_fixed_width, encode_fixed_width,
+    montgomery::wrapping_mul_u32,
 };
 
 // A convenience trait to allow us to associate some constants with a typenum
@@ -22,93 +24,56 @@ where
 }
 
 /// Compress a prime-field representation into its `Z_{2^D}` fixed-width form.
-pub(crate) trait Compress<D: CompressionFactor> {
-    type Output;
-    fn compress(self) -> Self::Output;
-}
-
-/// Decompress a `Z_{2^D}` fixed-width representation back into the prime field.
-pub(crate) trait Decompress<D: CompressionFactor> {
-    type Output;
-    fn decompress(self) -> Self::Output;
-}
-
-impl<D: CompressionFactor> Compress<D> for Elem {
-    type Output = FixedWidthInt<BaseField, D>;
-
+fn compress<D: CompressionFactor>(x: Elem) -> FixedWidthInt<BaseField, D> {
     // FIPS 203 (4.7) defines Compress_d(x) = round((2^d / q) x) mod 2^d for d < 12.
     //
     // Here and in decompression, we leverage the following facts:
     //
     //   round(a / b) = floor((a + b/2) / b)
     //   a / q ~= (a * x) >> s where x / 2^s ~= 1/q
-    fn compress(self) -> FixedWidthInt<BaseField, D> {
-        const {
-            assert!(
-                D::USIZE >= 1 && D::USIZE <= 15,
-                "unsupported compression width"
-            );
-        };
-        // Preserve the original reciprocal formula ((a * DIV_MUL) >> DIV_SHIFT) & MASK for
-        // custom widths too. Here a = (x << d) + (q + 1)/2 and DIV_MUL = floor(2^DIV_SHIFT / q).
-        // On Arm Cortex-M3 the reference u64 product compiles to UMULL/UMLAL, whose latency
-        // depends on the operand values (Arm 100165). The coefficient x can be secret during
-        // decapsulation. The 32x32->32 multiplies below (MUL/MLA) have fixed latency on that core.
-        // For d <= 15, a < 2^27. Multiply its three 9-bit limbs from low to high,
-        // carrying the high bits of each product into the next. Each limb is at most
-        // 511 and each carry is less than m, so each partial sum is below 512*m < 2^32.
-        // The two carry shifts account for 18 bits of DIV_SHIFT.
-        const Q_HALF: u32 = (BaseField::QL + 1) >> 1;
-        let m: u32 = Truncate::truncate(D::DIV_MUL);
-        let a = (u32::from(self.0) << D::USIZE) + Q_HALF;
-        let mut t = wrapping_mul_u32(a & 0x1ff, m);
-        t = (t >> 9) + wrapping_mul_u32((a >> 9) & 0x1ff, m);
-        t = (t >> 9) + wrapping_mul_u32(a >> 18, m);
-        FixedWidthInt::new(Truncate::truncate(t >> (D::DIV_SHIFT - 18)))
-    }
+    const {
+        assert!(
+            D::USIZE >= 1 && D::USIZE <= 15,
+            "unsupported compression width"
+        );
+    };
+    // Preserve the original reciprocal formula ((a * DIV_MUL) >> DIV_SHIFT) & MASK for
+    // custom widths too. Here a = (x << d) + (q + 1)/2 and DIV_MUL = floor(2^DIV_SHIFT / q).
+    // On Arm Cortex-M3 the reference u64 product compiles to UMULL/UMLAL, whose latency
+    // depends on the operand values (Arm 100165). The coefficient x can be secret during
+    // decapsulation. The 32x32->32 multiplies below (MUL/MLA) have fixed latency on that core.
+    // For d <= 15, a < 2^27. Multiply its three 9-bit limbs from low to high,
+    // carrying the high bits of each product into the next. Each limb is at most
+    // 511 and each carry is less than m, so each partial sum is below 512*m < 2^32.
+    // The two carry shifts account for 18 bits of DIV_SHIFT.
+    const Q_HALF: u32 = (BaseField::QL + 1) >> 1;
+    let m: u32 = Truncate::truncate(D::DIV_MUL);
+    let a = (u32::from(x.0) << D::USIZE) + Q_HALF;
+    let mut t = wrapping_mul_u32(a & 0x1ff, m);
+    t = (t >> 9) + wrapping_mul_u32((a >> 9) & 0x1ff, m);
+    t = (t >> 9) + wrapping_mul_u32(a >> 18, m);
+    FixedWidthInt::new(Truncate::truncate(t >> (D::DIV_SHIFT - 18)))
 }
 
-impl<D: CompressionFactor> Decompress<D> for FixedWidthInt<BaseField, D> {
-    type Output = Elem;
-
+/// Decompress a `Z_{2^D}` fixed-width representation back into the prime field.
+fn decompress<D: CompressionFactor>(x: FixedWidthInt<BaseField, D>) -> Elem {
     // FIPS 203 (4.8) defines Decompress_d(x) = round((q / 2^d) x).
-    fn decompress(self) -> Elem {
-        let x = u32::from(self.value());
-        let y = (wrapping_mul_u32(x, BaseField::QL) + D::POW2_HALF) >> D::USIZE;
-        Elem::new(Truncate::truncate(y))
+    // Fused one-bit decoding can otherwise branch on individual message bits on Thumb-1.
+    if D::USIZE == 1 {
+        let bit = Choice::from_u16_lsb(x.value());
+        return Elem::new(0u16.ct_select(&BaseField::Q.div_ceil(2), bit));
     }
+    let x = u32::from(x.value());
+    let y = (wrapping_mul_u32(x, BaseField::QL) + D::POW2_HALF) >> D::USIZE;
+    Elem::new(Truncate::truncate(y))
 }
 
-impl<D: CompressionFactor> Compress<D> for Polynomial {
-    type Output = FixedWidthPolynomial<BaseField, D>;
-
-    fn compress(self) -> FixedWidthPolynomial<BaseField, D> {
-        FixedWidthPolynomial::new(self.0.map(Compress::<D>::compress))
-    }
+pub(crate) fn compress_encode<D: CompressionFactor>(poly: &Polynomial) -> EncodedPolynomial<D> {
+    encode_fixed_width(&poly.0, |&x| compress::<D>(x))
 }
 
-impl<D: CompressionFactor> Decompress<D> for FixedWidthPolynomial<BaseField, D> {
-    type Output = Polynomial;
-
-    fn decompress(self) -> Polynomial {
-        Polynomial::new(self.0.map(Decompress::<D>::decompress))
-    }
-}
-
-impl<K: ArraySize, D: CompressionFactor> Compress<D> for Vector<K> {
-    type Output = FixedWidthVector<BaseField, K, D>;
-
-    fn compress(self) -> FixedWidthVector<BaseField, K, D> {
-        FixedWidthVector::new(self.0.map(Compress::<D>::compress))
-    }
-}
-
-impl<K: ArraySize, D: CompressionFactor> Decompress<D> for FixedWidthVector<BaseField, K, D> {
-    type Output = Vector<K>;
-
-    fn decompress(self) -> Vector<K> {
-        Vector::new(self.0.map(Decompress::<D>::decompress))
-    }
+pub(crate) fn decode_decompress<D: CompressionFactor>(enc: &EncodedPolynomial<D>) -> Polynomial {
+    Polynomial::new(decode_fixed_width(enc, decompress::<D>))
 }
 
 #[cfg(test)]
@@ -135,8 +100,8 @@ pub(crate) mod tests {
         let error_threshold = i32::from(Ratio::new(BaseField::Q, 1 << D::USIZE).to_integer());
 
         for x in 0..BaseField::Q {
-            let compressed = Compress::<D>::compress(Elem::new(x));
-            let decompressed = compressed.decompress();
+            let compressed = compress::<D>(Elem::new(x));
+            let decompressed = decompress(compressed);
 
             let mut error = i32::from(decompressed.0) - i32::from(x) + QI32;
             if error > (QI32 - 1) / 2 {
@@ -154,8 +119,8 @@ pub(crate) mod tests {
 
     fn decompression_compression_equality<D: CompressionFactor>() {
         for x in 0..(1 << D::USIZE) {
-            let decompressed = FixedWidthInt::<BaseField, D>::new(x).decompress();
-            let recompressed = Compress::<D>::compress(decompressed);
+            let decompressed = decompress(FixedWidthInt::<BaseField, D>::new(x));
+            let recompressed = compress::<D>(decompressed);
 
             assert_eq!(
                 recompressed.value(),
@@ -170,7 +135,7 @@ pub(crate) mod tests {
     fn decompress_KAT<D: CompressionFactor>() {
         for y in 0..(1 << D::USIZE) {
             let x_expected = rational_decompress::<D>(y);
-            let x_actual = FixedWidthInt::<BaseField, D>::new(y).decompress();
+            let x_actual = decompress(FixedWidthInt::<BaseField, D>::new(y));
 
             assert_eq!(x_expected, x_actual.0);
         }
@@ -179,7 +144,7 @@ pub(crate) mod tests {
     fn compress_KAT<D: CompressionFactor>() {
         for x in 0..BaseField::Q {
             let y_expected = rational_compress::<D>(x);
-            let y_actual = Compress::<D>::compress(Elem::new(x));
+            let y_actual = compress::<D>(Elem::new(x));
 
             assert_eq!(
                 y_expected,
@@ -203,7 +168,7 @@ pub(crate) mod tests {
 
     fn compress_matches_reference<D: CompressionFactor>() {
         for x in 0..BaseField::Q {
-            let compressed = Compress::<D>::compress(Elem::new(x));
+            let compressed = compress::<D>(Elem::new(x));
             assert_eq!(
                 compressed.value(),
                 compress_u64_reference::<D>(x),

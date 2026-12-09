@@ -37,7 +37,10 @@ pub use encoding::{
     ArraySize, DecodedValue, Encode, EncodedPolynomial, EncodedPolynomialSize, EncodedVector,
     EncodedVectorSize, EncodingSize, VectorEncodingSize, byte_decode, byte_encode,
 };
-pub use fixed_width::{FixedWidthInt, FixedWidthPolynomial, FixedWidthVector};
+pub use fixed_width::{
+    FixedWidthInt, FixedWidthPolynomial, FixedWidthSize, FixedWidthVector, decode_fixed_width,
+    encode_fixed_width,
+};
 pub use maybe_box::MaybeBox;
 pub use truncate::Truncate;
 
