@@ -97,6 +97,22 @@ fn parse_kat(content: &str) -> Vec<KatVector> {
     vectors
 }
 
+// Exercise the normal decapsulation entry point with one fixed, invalid ciphertext.
+#[test]
+#[ignore = "run by the release decoder branch check"]
+fn checkct_hqc128_decoder() {
+    let vectors = parse_kat(include_str!("../kat/hqc-1.rsp"));
+    let case: usize = std::env::var("HQC_CHECKCT_KEY")
+        .expect("select a KAT key")
+        .parse()
+        .expect("KAT key index");
+    let dk = hqc128::DecapsulationKey::try_from(vectors[case].sk.as_slice()).expect("KAT key");
+    let mut bytes = vectors[0].ct.clone();
+    *bytes.last_mut().expect("KAT salt") ^= 1;
+    let ct = hqc128::Ciphertext::try_from(bytes.as_slice()).expect("KAT ciphertext length");
+    assert_ne!(dk.decapsulate(&ct).as_ref(), vectors[0].ss.as_slice());
+}
+
 #[test]
 fn test_hqc128_kat() {
     let content = include_str!("../kat/hqc-1.rsp");
