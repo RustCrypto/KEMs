@@ -79,6 +79,22 @@ jobs:
       - run: cargo test
       - run: cargo test --all-features
 
+  stack:
+    name: Key import stack (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [thumbv6m-none-eabi, riscv32i-unknown-none-elf]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: RustCrypto/actions/cargo-cache@master
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Check the 16 KiB stack budget
+        run: tests/stack/check.sh ${{ matrix.target }}
+
   checkct:
     needs: set-msrv
     runs-on: ubuntu-latest
