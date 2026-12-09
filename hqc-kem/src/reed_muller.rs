@@ -85,11 +85,11 @@ fn expand_and_sum(dest: &mut [i16; 128], src: &[u64], mult: usize) {
 /// Select the largest Hadamard coefficient for an HQC-128 Reed-Muller symbol.
 #[cfg(hqc_checkct)]
 pub fn rm_find_peak_128(transform: &[i16; 128]) -> u8 {
-    find_peaks(transform, 3)
+    find_peaks(transform)
 }
 
 /// Find the peak in the Hadamard transform (constant-time).
-fn find_peaks(transform: &[i16; 128], _mult: usize) -> u8 {
+fn find_peaks(transform: &[i16; 128]) -> u8 {
     let mut peak_abs: u16 = 0;
     let mut peak: i16 = 0;
     let mut pos: u16 = 0;
@@ -149,6 +149,6 @@ pub(crate) fn reed_muller_decode(msg: &mut [u8], cdw: &[u64], p: &HqcParameters)
         hadamard_transform(&mut expanded, &mut transform);
         // Fix first entry: subtract 64 * mult
         transform[0] = transform[0].wrapping_sub((64 * mult) as i16);
-        *byte = find_peaks(&transform, mult);
+        *byte = find_peaks(&transform);
     }
 }
