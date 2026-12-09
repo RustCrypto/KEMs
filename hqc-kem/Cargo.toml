@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/RustCrypto/KEMs"
 rust-version = "1.87"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 
 [features]
 default = ["kgen", "ecap", "dcap", "std"]
