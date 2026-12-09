@@ -7,6 +7,16 @@ use module_lattice::{
     montgomery::{self, Lane, MontgomeryField, Params},
 };
 
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
+use module_lattice::montgomery::Zetas;
+
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
 
 #[cfg(all(
@@ -41,7 +51,7 @@ const Q: i16 = BaseField::MONTGOMERY.q();
 
 const R2: i16 = BaseField::MONTGOMERY.r2();
 
-/// Algorithms 9 and 10 on the shared kernels.
+/// FIPS 203 `zeta = 17`.
 #[cfg(any(
     test,
     not(all(
@@ -50,22 +60,7 @@ const R2: i16 = BaseField::MONTGOMERY.r2();
         target_feature = "neon"
     ))
 ))]
-mod kernel {
-    use super::{BaseField, Elem, NttPolynomial};
-    use array::{Array, typenum::U256};
-    use module_lattice::montgomery::{self, MontgomeryField, Zetas};
-
-    /// FIPS 203 `zeta = 17`.
-    const ZETAS: Zetas<i16, 128> = Zetas::<i16, 128>::new(BaseField::MONTGOMERY, 17);
-
-    pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
-        NttPolynomial::new(montgomery::ntt(input, &ZETAS))
-    }
-
-    pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
-        montgomery::ntt_inverse(input, &ZETAS)
-    }
-}
+const ZETAS: Zetas<i16, 128> = Zetas::<i16, 128>::new(BaseField::MONTGOMERY, 17);
 
 /// Maps `[0, q)` to `[-(q-1)/2, (q-1)/2]`.
 #[allow(clippy::cast_possible_truncation, reason = "the value is below q")]
@@ -146,7 +141,7 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
         target_endian = "little",
         target_feature = "neon"
     )))]
-    kernel::ntt(input)
+    NttPolynomial::new(montgomery::ntt(input, &ZETAS))
 }
 
 /// Algorithm 10: `NTT^-1`.
@@ -173,7 +168,7 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         target_endian = "little",
         target_feature = "neon"
     )))]
-    kernel::ntt_inverse(input)
+    montgomery::ntt_inverse(input, &ZETAS)
 }
 
 /// Right operand of Algorithm 11 as `b0 * R`, `b1 * R` and `b1 * gamma * R`, computed once and
@@ -371,8 +366,11 @@ mod tests {
             Array::from_fn(|_| Elem::new(Q as u16 - 1)),
         ];
         for input in extremes.into_iter().chain((0..64).map(pseudo_random_poly)) {
-            assert_eq!(ntt(&input), kernel::ntt(&input));
-            assert_eq!(ntt_inverse(&input), kernel::ntt_inverse(&input));
+            assert_eq!(
+                ntt(&input),
+                NttPolynomial::new(montgomery::ntt(&input, &ZETAS))
+            );
+            assert_eq!(ntt_inverse(&input), montgomery::ntt_inverse(&input, &ZETAS));
         }
     }
 
