@@ -4,10 +4,22 @@ use super::{BaseField, Elem, GAMMA, NttPolynomial, NttVector};
 use array::{Array, ArraySize, typenum::U256};
 use module_lattice::{
     Field,
-    montgomery::{self, Lane, MontgomeryField, Params, Zetas},
+    montgomery::{self, Lane, MontgomeryField, Params},
 };
 
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+))]
+mod avx2;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+mod neon;
 
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
@@ -29,8 +41,31 @@ const Q: i16 = BaseField::MONTGOMERY.q();
 
 const R2: i16 = BaseField::MONTGOMERY.r2();
 
-/// FIPS 203 `zeta = 17`.
-const ZETAS: Zetas<i16, 128> = Zetas::<i16, 128>::new(BaseField::MONTGOMERY, 17);
+/// Algorithms 9 and 10 on the shared kernels.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
+mod kernel {
+    use super::{BaseField, Elem, NttPolynomial};
+    use array::{Array, typenum::U256};
+    use module_lattice::montgomery::{self, MontgomeryField, Zetas};
+
+    /// FIPS 203 `zeta = 17`.
+    const ZETAS: Zetas<i16, 128> = Zetas::<i16, 128>::new(BaseField::MONTGOMERY, 17);
+
+    pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
+        NttPolynomial::new(montgomery::ntt(input, &ZETAS))
+    }
+
+    pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
+        montgomery::ntt_inverse(input, &ZETAS)
+    }
+}
 
 /// Maps `[0, q)` to `[-(q-1)/2, (q-1)/2]`.
 #[allow(clippy::cast_possible_truncation, reason = "the value is below q")]
@@ -89,12 +124,56 @@ fn barrett_reduce(a: i16) -> i16 {
 
 /// Algorithm 9: `NTT`.
 pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
-    NttPolynomial::new(montgomery::ntt(input, &ZETAS))
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    return neon::ntt(input);
+
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ))]
+    if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        return unsafe { avx2::ntt(input) };
+    }
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
+    kernel::ntt(input)
 }
 
 /// Algorithm 10: `NTT^-1`.
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
-    montgomery::ntt_inverse(input, &ZETAS)
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    return neon::ntt_inverse(input);
+
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ))]
+    if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        return unsafe { avx2::ntt_inverse(input) };
+    }
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
+    kernel::ntt_inverse(input)
 }
 
 /// Right operand of Algorithm 11 as `b0 * R`, `b1 * R` and `b1 * gamma * R`, computed once and
@@ -282,6 +361,21 @@ mod tests {
     }
 
     /// Exercise both versions on AVX2 hosts, including every supported vector length.
+    #[test]
+    #[allow(clippy::cast_sign_loss, reason = "q is positive")]
+    fn ntt_matches_the_kernel() {
+        use super::super::test::pseudo_random_poly;
+
+        let extremes = [
+            Array::from_fn(|_| Elem::new(0)),
+            Array::from_fn(|_| Elem::new(Q as u16 - 1)),
+        ];
+        for input in extremes.into_iter().chain((0..64).map(pseudo_random_poly)) {
+            assert_eq!(ntt(&input), kernel::ntt(&input));
+            assert_eq!(ntt_inverse(&input), kernel::ntt_inverse(&input));
+        }
+    }
+
     #[test]
     fn dispatch_matches_portable() {
         use super::super::test::pseudo_random_poly;
