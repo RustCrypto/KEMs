@@ -21,8 +21,7 @@ macro_rules! impl_hqc_kem {
                 kem_traits::EncapsulationKey<Self>,
             ) {
                 let (pk, sk) = crate::kem::keygen::<$params>(rng);
-                let ek = EncapsulationKey::<$params>::from_slice(pk.as_ref());
-                let dk = DecapsulationKey::<$params>::from_slice(sk.as_ref());
+                let (ek, dk) = DecapsulationKey::<$params>::from_keygen(pk, sk);
                 (dk, ek)
             }
         }
@@ -90,19 +89,15 @@ macro_rules! impl_hqc_kem {
                     .as_slice()
                     .try_into()
                     .expect("seed is exactly 32 bytes");
-                let (pk, sk) = crate::kem::keygen_deterministic::<$params>(&seed_arr);
-                let _ = pk; // pk is embedded in sk
-                DecapsulationKey::<$params>::from_slice(sk.as_ref())
+                DecapsulationKey::<$params>::from_seed(&seed_arr)
             }
         }
 
         // -- DecapsulationKey: KeyExport (returns 32-byte seed) --
         impl kem_traits::common::KeyExport for DecapsulationKey<$params> {
             fn to_bytes(&self) -> kem_traits::Key<Self> {
-                let sk = self.as_ref();
-                let seed_start = sk.len() - crate::params::SEED_BYTES;
                 let mut arr = Array::<u8, typenum::consts::U32>::default();
-                arr.as_mut_slice().copy_from_slice(&sk[seed_start..]);
+                arr.as_mut_slice().copy_from_slice(self.as_ref());
                 arr
             }
         }
@@ -135,7 +130,11 @@ macro_rules! impl_hqc_kem {
                 &self,
                 ct: &kem_traits::Ciphertext<Self::Kem>,
             ) -> kem_traits::SharedKey<Self::Kem> {
-                let ss_arr = crate::kem::decaps::<$params>(self.as_ref(), ct.as_slice());
+                let ss_arr = crate::kem::decaps::<$params>(
+                    self.as_ref(),
+                    self.encapsulation_key().as_ref(),
+                    ct.as_slice(),
+                );
                 let mut ss = Array::<u8, typenum::consts::U32>::default();
                 ss.as_mut_slice().copy_from_slice(&ss_arr);
                 ss

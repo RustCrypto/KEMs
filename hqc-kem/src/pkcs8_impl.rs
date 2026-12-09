@@ -164,8 +164,7 @@ where
     P: HqcParams + AssociatedAlgorithmIdentifier<Params = AnyRef<'static>>,
 {
     fn to_pkcs8_der(&self) -> ::pkcs8::Result<pkcs8::SecretDocument> {
-        let sk = self.as_ref();
-        let seed = &sk[sk.len() - SEED_BYTES..];
+        let seed = self.as_ref();
 
         let seed_der = SeedString {
             tag_mode: TagMode::Implicit,
@@ -205,8 +204,7 @@ where
             .map_err(|_| pkcs8::KeyError::Invalid)?;
         reader.finish()?;
 
-        let (_pk, sk) = crate::kem::keygen_deterministic::<P>(&seed);
-        Ok(DecapsulationKey::from_slice(sk.as_ref()))
+        Ok(DecapsulationKey::from_seed(&seed))
     }
 }
 

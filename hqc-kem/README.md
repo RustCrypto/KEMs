@@ -18,16 +18,16 @@ HQC uses concatenated Reed-Solomon + Reed-Muller error correction with the Fujis
 - [NIST FIPS 207 (HQC)](https://csrc.nist.gov/pubs/fips/207/ipd) - HQC Initial Public Draft
 - [NIST Post-Quantum Cryptography](https://csrc.nist.gov/projects/post-quantum-cryptography) - NIST PQC project page
 - [HQC Official Site](https://pqc-hqc.org/) - Reference implementations, specifications, and KAT vectors
-- [HQC v5.0.0 Specification](https://pqc-hqc.org/doc/hqc-spec-2025-08-22.pdf) - Full specification document
-- Tracks the [official reference implementation](https://gitlab.com/pqc-hqc/hqc) at commit `161cd4f` (2026-02-10, post-v5.0.0 sampling update); all 100 official KAT vectors per level are verified
+- [HQC v5.1 Specification](https://pqc-hqc.org/doc/hqc_specifications_v5.1.pdf) - Full specification document (2026-11-09)
+- Tracks the [official reference implementation](https://gitlab.com/pqc-hqc/hqc) at tag `v5.1.0` (commit `06567cc`, 2026-10-26); all 100 official KAT vectors per level are verified
 
 ## Security Levels
 
 | Level | Type Alias | NIST Category | Public Key | Secret Key | Ciphertext | Shared Secret |
 |-------|-----------|---------------|------------|------------|------------|---------------|
-| HQC-128 | `Hqc128` | Level 1 (128-bit) | 2,241 B | 2,321 B | 4,433 B | 32 B |
-| HQC-192 | `Hqc192` | Level 3 (192-bit) | 4,514 B | 4,602 B | 8,978 B | 32 B |
-| HQC-256 | `Hqc256` | Level 5 (256-bit) | 7,237 B | 7,333 B | 14,421 B | 32 B |
+| HQC-128 | `Hqc128` | Level 1 (128-bit) | 2,241 B | 32 B | 4,433 B | 32 B |
+| HQC-192 | `Hqc192` | Level 3 (192-bit) | 4,514 B | 32 B | 8,978 B | 32 B |
+| HQC-256 | `Hqc256` | Level 5 (256-bit) | 7,237 B | 32 B | 14,421 B | 32 B |
 
 ### Key Generation
 

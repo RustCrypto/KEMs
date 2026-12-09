@@ -631,6 +631,7 @@ dependencies = [
 name = "hqc-kem"
 version = "0.1.0-rc.1"
 dependencies = [
+ "aes",
  "const-oid",
  "criterion",
  "ctutils",

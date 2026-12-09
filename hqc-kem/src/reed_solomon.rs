@@ -143,7 +143,8 @@ fn evaluate_poly(poly: &[u16], delta: usize, x: u16) -> u16 {
 ///
 /// Follows RS.Decode of the HQC v5.1 specification: the error value at each
 /// message position pos is z(beta) / sigma_odd(beta) with beta = alpha^-pos,
-/// applied where sigma(beta) = 0 and the denominator is nonzero.
+/// applied where sigma(beta) = 0 and the denominator is nonzero. Beyond the
+/// correction capacity this gives the same output as the reference decoder.
 pub(crate) fn reed_solomon_decode(msg: &mut [u8], cdw: &[u8], p: &HqcParameters) {
     let mut syndromes = [0u16; 2 * MAX_DELTA];
     let mut sigma = [0u16; 1 << 5]; // 2^MAX_FFT
@@ -179,7 +180,87 @@ pub(crate) fn reed_solomon_decode(msg: &mut [u8], cdw: &[u8], p: &HqcParameters)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params::{HQC_128, HQC_192, HQC_256};
+    use crate::params::{HQC_128, HQC_192, HQC_256, MAX_N1};
+
+    /// Parse whitespace-separated hex bytes into `out` and return how many there were.
+    fn parse_hex(s: &str, out: &mut [u8]) -> usize {
+        let mut n = 0;
+        for byte in s.split_whitespace() {
+            out[n] = u8::from_str_radix(byte, 16).expect("hex byte");
+            n += 1;
+        }
+        n
+    }
+
+    /// Check the codec against the Reed-Solomon vectors of the HQC v5.1.0
+    /// reference implementation (`kats/rs/hqc-*/rs.tv`).
+    fn check_vectors(content: &str, p: &HqcParameters) {
+        let mut samples = 0;
+        let mut decodable = 0;
+        let mut beyond = 0;
+
+        for block in content.split("\n---\n") {
+            if !block.contains("message = ") {
+                continue;
+            }
+            let field = |name: &str| {
+                block
+                    .lines()
+                    .find_map(|line| line.strip_prefix(name)?.strip_prefix(" = "))
+                    .expect("field present in every sample")
+            };
+
+            let mut message = [0u8; MAX_N1];
+            let mut codeword = [0u8; MAX_N1];
+            let mut corrupted = [0u8; MAX_N1];
+            let mut syndromes = [0u8; 2 * MAX_DELTA];
+            let mut sigma = [0u8; MAX_DELTA + 1];
+            let mut decoded = [0u8; MAX_N1];
+            assert_eq!(parse_hex(field("message"), &mut message), p.k);
+            assert_eq!(parse_hex(field("codeword"), &mut codeword), p.n1);
+            assert_eq!(parse_hex(field("corrupted"), &mut corrupted), p.n1);
+            assert_eq!(parse_hex(field("syndromes"), &mut syndromes), 2 * p.delta);
+            let sigma_len = parse_hex(field("sigma"), &mut sigma);
+            assert_eq!(parse_hex(field("decoded"), &mut decoded), p.k);
+
+            let mut cdw = [0u8; MAX_N1];
+            reed_solomon_encode(&mut cdw, &message[..p.k], p);
+            assert_eq!(cdw[..p.n1], codeword[..p.n1], "encode, sample {samples}");
+
+            let mut synd = [0u16; 2 * MAX_DELTA];
+            compute_syndromes(&mut synd, &corrupted, p);
+            for (i, &s) in syndromes[..2 * p.delta].iter().enumerate() {
+                assert_eq!(synd[i], u16::from(s), "syndrome {i}, sample {samples}");
+            }
+
+            let mut elp = [0u16; 1 << 5];
+            compute_elp(&mut elp, &synd, p);
+            for (i, &s) in sigma[..sigma_len].iter().enumerate() {
+                assert_eq!(elp[i], u16::from(s), "sigma {i}, sample {samples}");
+            }
+
+            // The decoder must match the reference on every sample, including
+            // those beyond the correction capacity.
+            let mut msg = [0u8; MAX_N1];
+            reed_solomon_decode(&mut msg, &corrupted, p);
+            assert_eq!(msg[..p.k], decoded[..p.k], "decode, sample {samples}");
+
+            // Within the capacity, decoding recovers the message.
+            let errors = (0..p.n1).filter(|&i| codeword[i] != corrupted[i]).count();
+            if errors <= p.delta {
+                assert_eq!(msg[..p.k], message[..p.k], "correct, sample {samples}");
+                decodable += 1;
+            } else {
+                beyond += 1;
+            }
+
+            samples += 1;
+        }
+        assert_eq!(samples, 800);
+        assert!(decodable >= 600);
+        // The equal-output check above must also cover undecodable words.
+        assert!(beyond > 0, "no sample beyond the correction capacity");
+    }
 
     /// The FFT root search must agree with direct evaluation of sigma at
     /// alpha^-pos for any polynomial of degree at most delta, including the
@@ -227,5 +308,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rs_vectors_hqc_1() {
+        check_vectors(include_str!("../kat/rs-hqc-1.tv"), &HQC_128);
+    }
+
+    #[test]
+    fn rs_vectors_hqc_3() {
+        check_vectors(include_str!("../kat/rs-hqc-3.tv"), &HQC_192);
+    }
+
+    #[test]
+    fn rs_vectors_hqc_5() {
+        check_vectors(include_str!("../kat/rs-hqc-5.tv"), &HQC_256);
     }
 }

@@ -1,9 +1,10 @@
 /// HQC Key Encapsulation Mechanism with Fujisaki-Okamoto transform.
 ///
-/// v5.0.0 KEM:
-/// - keygen: XOF(seed_kem) → seed_pke, sigma; pke_keygen(seed_pke)
+/// v5.1.0 KEM:
+/// - keygen: XOF(seed_kem || k) → seed_pke; pke_keygen(seed_pke); dk_kem = seed_kem
 /// - encaps: m, salt from RNG; H(ek), G(H||m||salt) → kk, theta; encrypt(ek, m, theta)
-/// - decaps: decrypt → m'; re-encrypt; constant-time comparison; implicit rejection
+/// - decaps: XOF(seed_kem || k) → seed_pke, sigma; decrypt → m'; re-encrypt;
+///   constant-time comparison; implicit rejection
 use crate::params::{Buffer, HqcParams, SALT_BYTES, SEED_BYTES, SS_BYTES};
 use crate::pke;
 use crate::shake::{self, SeedExpander};
@@ -15,42 +16,27 @@ use zeroize::Zeroize;
 ///
 /// Returns (pk_bytes, sk_bytes) where:
 /// - pk = ek_pke (seed_pke_ek || s_bytes)
-/// - sk = ek_pke || dk_pke || sigma || seed_kem
-#[cfg(feature = "kgen")]
+/// - sk = seed_kem
+#[cfg(any(feature = "kgen", feature = "dcap"))]
 pub(crate) fn keygen_deterministic<P: HqcParams>(
     seed_kem: &[u8; SEED_BYTES],
 ) -> (P::PkBuf, P::SkBuf) {
     let p = P::params();
 
-    // XOF(seed_kem || 0x01) → raw read seed_pke + sigma
-    let mut ctx_kem = SeedExpander::new(seed_kem);
+    // XOF(seed_kem || k) → seed_pke
+    let mut ctx_kem = SeedExpander::new_kem(seed_kem, p.k as u8);
     let mut seed_pke = [0u8; SEED_BYTES];
-    let mut sigma = P::KBuf::zeroed();
     ctx_kem.get_bytes(&mut seed_pke);
-    ctx_kem.get_bytes(sigma.as_mut());
 
     // PKE keygen
-    let (ek_pke, mut dk_pke) = pke::pke_keygen::<P>(&seed_pke);
+    let (pk, mut dk_pke) = pke::pke_keygen::<P>(&seed_pke);
 
-    // Zeroize intermediate seed_pke — no longer needed after pke_keygen
+    // Zeroize intermediates; decapsulation re-derives them from seed_kem
     seed_pke.zeroize();
-
-    // pk = ek_pke
-    let pk = ek_pke.clone();
-
-    // sk = ek_pke || dk_pke || sigma || seed_kem
-    let mut sk = P::SkBuf::zeroed();
-    {
-        let sk = sk.as_mut();
-        sk[..p.pk_bytes].copy_from_slice(ek_pke.as_ref());
-        sk[p.pk_bytes..p.pk_bytes + SEED_BYTES].copy_from_slice(&dk_pke);
-        sk[p.pk_bytes + SEED_BYTES..p.pk_bytes + SEED_BYTES + p.k].copy_from_slice(sigma.as_ref());
-        sk[p.pk_bytes + SEED_BYTES + p.k..].copy_from_slice(seed_kem);
-    }
-
-    // Zeroize intermediates — now copied into sk
     dk_pke.zeroize();
-    sigma.as_mut().zeroize();
+
+    let mut sk = P::SkBuf::zeroed();
+    sk.as_mut().copy_from_slice(seed_kem);
 
     (pk, sk)
 }
@@ -127,15 +113,27 @@ pub(crate) fn encaps<P: HqcParams>(
 
 /// KEM decapsulation with implicit rejection.
 ///
-/// Returns shared secret (SS_BYTES).
+/// `seed_kem` is the decapsulation key and `ek_kem` the encapsulation key
+/// generated from it. Returns shared secret (SS_BYTES).
+///
+/// The specification regenerates `ek_kem` from the seed during
+/// decapsulation; callers pass the cached copy, which every constructor of
+/// `DecapsulationKey` derives from the seed.
 #[cfg(feature = "dcap")]
-pub(crate) fn decaps<P: HqcParams>(dk_kem: &[u8], c_kem: &[u8]) -> [u8; SS_BYTES] {
+pub(crate) fn decaps<P: HqcParams>(seed_kem: &[u8], ek_kem: &[u8], c_kem: &[u8]) -> [u8; SS_BYTES] {
     let p = P::params();
 
-    // Parse secret key: ek_kem || dk_pke || sigma || seed_kem
-    let ek_kem = &dk_kem[..p.pk_bytes];
-    let dk_pke = &dk_kem[p.pk_bytes..p.pk_bytes + SEED_BYTES];
-    let sigma = &dk_kem[p.pk_bytes + SEED_BYTES..p.pk_bytes + SEED_BYTES + p.k];
+    // XOF(seed_kem || k) → seed_pke, then sigma
+    let mut ctx_kem = SeedExpander::new_kem(seed_kem, p.k as u8);
+    let mut seed_pke = [0u8; SEED_BYTES];
+    let mut sigma = P::KBuf::zeroed();
+    ctx_kem.get_bytes(&mut seed_pke);
+    ctx_kem.get_bytes(sigma.as_mut());
+
+    // dk_pke is the first half of I(seed_pke), as in PKE key generation.
+    let mut i_res = shake::hash_i(&seed_pke);
+    seed_pke.zeroize();
+    let dk_pke = &i_res[..SEED_BYTES];
 
     // Parse ciphertext: c_pke || salt
     let c_pke_len = p.n_bytes + p.n1n2_bytes;
@@ -144,6 +142,7 @@ pub(crate) fn decaps<P: HqcParams>(dk_kem: &[u8], c_kem: &[u8]) -> [u8; SS_BYTES
 
     // Decrypt
     let mut m_prime = pke::pke_decrypt::<P>(dk_pke, c_pke);
+    i_res.zeroize();
 
     // Re-derive theta
     let tmp_h = shake::hash_h(ek_kem);
@@ -161,7 +160,8 @@ pub(crate) fn decaps<P: HqcParams>(dk_kem: &[u8], c_kem: &[u8]) -> [u8; SS_BYTES
     m_prime.as_mut().zeroize();
 
     // J function for rejection key: SHA3-256(H || sigma || c_kem || 0x03)
-    let mut k_rej = shake::hash_j(&[&tmp_h, sigma, c_kem]);
+    let mut k_rej = shake::hash_j(&[&tmp_h, sigma.as_ref(), c_kem]);
+    sigma.as_mut().zeroize();
 
     // Constant-time comparison of ciphertexts (the received salt is compared
     // against its own copy implicitly and is always equal, so comparing the
