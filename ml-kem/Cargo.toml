@@ -38,7 +38,7 @@ const-oid = { version = "0.10.1", optional = true, default-features = false, fea
 pkcs8 = { version = "0.11", optional = true, default-features = false }
 zeroize = { version = "1.8.1", optional = true, default-features = false }
 
-[target.'cfg(any(target_arch = "x86", target_arch = "x86_64"))'.dependencies]
+[target.'cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))'.dependencies]
 cpufeatures = "0.3"
 
 [dev-dependencies]

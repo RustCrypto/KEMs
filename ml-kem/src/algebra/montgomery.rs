@@ -9,7 +9,10 @@ use module_lattice::{
 
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+))]
 cpufeatures::new!(avx2_cpuid, "avx2");
 
 impl MontgomeryField for BaseField {
@@ -105,7 +108,10 @@ pub(crate) struct PreparedNtt {
 
 impl PreparedNtt {
     pub(crate) fn new(b: &NttPolynomial) -> Self {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "sse2"
+        ))]
         #[allow(unsafe_code)]
         {
             #[target_feature(enable = "avx2")]
@@ -162,7 +168,10 @@ pub(crate) fn multiply_accumulate<K: ArraySize>(
 fn accumulate<'a>(
     terms: impl Iterator<Item = (&'a NttPolynomial, &'a PreparedNtt)>,
 ) -> NttPolynomial {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ))]
     #[allow(unsafe_code)]
     {
         #[target_feature(enable = "avx2")]
