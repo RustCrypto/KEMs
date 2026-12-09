@@ -6,7 +6,8 @@ With the pinned nightly, the RustCrypto fork of `cargo-checkct` and BINSEC 0.11.
 cargo checkct run --dir hqc-kem --checks control-flow,memory-access --timeout 10 --jobs 2
 ```
 
-The same five checks run on AArch64, x86-64, RV32IMAC, Cortex-M0, Cortex-M3 and Cortex-M4F.
+The same five checks run on AArch64, x86-64, RV32I, RV32IMAC, Cortex-M0, Cortex-M3 and Cortex-M4F.
+Plain RV32I exercises software multiplication with secret rejection candidates and a secret current-vector index.
 
 | Entry point | Secret inputs and coverage |
 | --- | --- |

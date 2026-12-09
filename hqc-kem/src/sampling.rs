@@ -95,8 +95,41 @@ fn mul_high(a: u32, b: u32) -> u32 {
     if cfg!(target_arch = "arm") {
         mul_high_halves(a, b)
     } else {
-        ((u64::from(a) * u64::from(b)) >> 32) as u32
+        (mul_by_public(a, b) >> 32) as u32
     }
+}
+
+/// Multiply a secret value by a public sampler parameter. On RV32I the
+/// compiler's multiply helpers can loop over either operand. Shift only the
+/// public factor to decide which terms to add and when to stop.
+#[inline]
+#[allow(
+    unexpected_cfgs,
+    reason = "older rustc does not recognize zmmul in cfg"
+)]
+fn mul_by_public(value: u32, factor: u32) -> u64 {
+    if cfg!(all(
+        target_arch = "riscv32",
+        not(any(target_feature = "m", target_feature = "zmmul"))
+    )) {
+        mul_by_public_soft(value, factor)
+    } else {
+        u64::from(value) * u64::from(factor)
+    }
+}
+
+#[inline]
+fn mul_by_public_soft(value: u32, mut factor: u32) -> u64 {
+    let mut term = u64::from(value);
+    let mut product = 0;
+    while factor != 0 {
+        if factor & 1 != 0 {
+            product += term;
+        }
+        term <<= 1;
+        factor >>= 1;
+    }
+    product
 }
 
 #[inline]
@@ -118,7 +151,7 @@ fn mul_high_halves(a: u32, b: u32) -> u32 {
 #[inline]
 fn barrett_reduce(val: u32, n: u32, reciprocal: u32) -> u32 {
     let q = mul_high(val, reciprocal);
-    let r = val.wrapping_sub(q.wrapping_mul(n));
+    let r = val.wrapping_sub(mul_by_public(q, n) as u32);
     // The remainder is below 2*n. Add n back if the subtraction underflows.
     let reduced = r.wrapping_sub(n);
     reduced.wrapping_add(n & black_box(sign_mask(reduced)))
@@ -280,7 +313,7 @@ pub(super) fn rejection_pass(
         let bit = word_bit(pos) & widen_mask(active & valid);
         // Number the words of all vectors consecutively so LLVM cannot skip
         // entire vectors based on cur. Two HQC-256 vectors total 1802 words.
-        let target = cur * words as u32 + (pos >> 6);
+        let target = mul_by_public(cur, words as u32) as u32 + (pos >> 6);
         let mut inserted = 0u64;
         for (k, v) in outs.iter_mut().enumerate() {
             let base = (k * words) as u32;
@@ -592,9 +625,8 @@ mod tests {
     }
 
     #[test]
-    fn high_product_matches_widening_multiply() {
-        // Exercise carries between limbs, the public mapping factors and
-        // Barrett reciprocals, even on hosts with native wide multiplication.
+    fn software_products_match_widening_multiply() {
+        // Exercise both software paths on hosts with native multiplication.
         let edges = [0, 1, 0xfffe, 0xffff, 0x10000, 0x10001, 0xff_ffff, u32::MAX];
         for a in edges {
             for b in edges.into_iter().chain(
@@ -602,10 +634,9 @@ mod tests {
                     .iter()
                     .flat_map(|p| [p.n as u32, (p.n - p.w_e) as u32, p.barrett_recip]),
             ) {
-                assert_eq!(
-                    mul_high_halves(a, b),
-                    ((u64::from(a) * u64::from(b)) >> 32) as u32
-                );
+                let product = u64::from(a) * u64::from(b);
+                assert_eq!(mul_by_public_soft(a, b), product);
+                assert_eq!(mul_high_halves(a, b), (product >> 32) as u32);
             }
         }
     }
