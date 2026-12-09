@@ -56,3 +56,26 @@ pub fn rejection_pass_128() {
     let state = hqc_kem::checkct::rejection_pass_128(&mut y, &mut x, &candidates, weight);
     black_box((&y, &x, state));
 }
+
+#[checkct]
+pub fn rs_error_locator() {
+    let mut syndromes = [0; 4];
+    PrivateRng.fill_bytes(&mut syndromes);
+    black_box(hqc_kem::checkct::rs_error_locator(
+        &syndromes.map(u16::from),
+    ));
+}
+
+#[checkct]
+pub fn rm_find_peak_128() {
+    let mut signs = [0; 2];
+    PrivateRng.fill_bytes(&mut signs);
+
+    // One RM copy contributes +64 at index 0. Two copies at index 1
+    // independently contribute +64 or -64, changing the winner and its sign.
+    let mut transform = [0; 128];
+    transform[0] = 64;
+    let negatives = i16::from(signs[0] & 1) + i16::from(signs[1] & 1);
+    transform[1] = 128 - (negatives << 7);
+    black_box(hqc_kem::checkct::rm_find_peak_128(&transform));
+}

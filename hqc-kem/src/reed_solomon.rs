@@ -29,6 +29,18 @@ pub(crate) fn reed_solomon_encode(cdw: &mut [u8], msg: &[u8], p: &HqcParameters)
     cdw[p.n1 - p.k..p.n1].copy_from_slice(&msg[..p.k]);
 }
 
+/// Compute an error locator from four GF(256) syndromes.
+#[cfg(hqc_checkct)]
+pub fn rs_error_locator(syndromes: &[u16; 4]) -> [u16; 3] {
+    let p = HqcParameters {
+        delta: 2,
+        ..crate::params::HQC_128
+    };
+    let mut sigma = [0; 3];
+    let _ = compute_elp(&mut sigma, syndromes, &p);
+    sigma
+}
+
 /// Compute 2*delta syndromes.
 #[allow(clippy::needless_range_loop)] // indices used in arithmetic matching FIPS spec
 fn compute_syndromes(syndromes: &mut [u16], cdw: &[u8], p: &HqcParameters) {
@@ -112,14 +124,14 @@ fn compute_z_poly(z: &mut [u16], sigma: &[u16], degree: u16, syndromes: &[u16], 
     z[0] = 1;
 
     for i in 1..=delta {
-        let mask = 0u16.wrapping_sub(((i as u16).wrapping_sub(degree.wrapping_add(1))) >> 15);
+        let mask = ctutils::Choice::from_u16_le(i as u16, degree).to_u16_mask();
         z[i] = mask & sigma[i];
     }
 
     z[1] ^= syndromes[0];
 
     for i in 2..=delta {
-        let mask = 0u16.wrapping_sub(((i as u16).wrapping_sub(degree.wrapping_add(1))) >> 15);
+        let mask = ctutils::Choice::from_u16_le(i as u16, degree).to_u16_mask();
         z[i] ^= mask & syndromes[i - 1];
         for j in 1..i {
             z[i] ^= mask & gf_mul(sigma[j], syndromes[i - j - 1]);

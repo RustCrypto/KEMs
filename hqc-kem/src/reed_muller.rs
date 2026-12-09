@@ -3,6 +3,7 @@
 /// Each byte is encoded into a 128-bit RM(1,7) codeword, then repeated
 /// `mult` times to fill `n2` bits per symbol.
 use crate::params::HqcParameters;
+use ctutils::Choice;
 
 /// Number of repetitions for a given parameter set.
 fn multiplicity(p: &HqcParameters) -> usize {
@@ -81,6 +82,12 @@ fn expand_and_sum(dest: &mut [i16; 128], src: &[u64], mult: usize) {
     }
 }
 
+/// Select the largest Hadamard coefficient for an HQC-128 Reed-Muller symbol.
+#[cfg(hqc_checkct)]
+pub fn rm_find_peak_128(transform: &[i16; 128]) -> u8 {
+    find_peaks(transform, 3)
+}
+
 /// Find the peak in the Hadamard transform (constant-time).
 fn find_peaks(transform: &[i16; 128], _mult: usize) -> u8 {
     let mut peak_abs: u16 = 0;
@@ -93,18 +100,16 @@ fn find_peaks(transform: &[i16; 128], _mult: usize) -> u8 {
         let mask = t >> 15; // arithmetic right shift: -1 if negative, 0 if non-negative
         let abs_t = ((t ^ mask).wrapping_sub(mask)) as u16;
 
-        // Update if this abs is strictly greater (constant time)
-        let mask = 0u16.wrapping_sub((peak_abs.wrapping_sub(abs_t)) >> 15); // mask = 0xFFFF if peak_abs < abs_t
+        // A strict comparison keeps the first coefficient on ties.
+        let mask = Choice::from_u16_lt(peak_abs, abs_t).to_u16_mask();
         peak = (peak & !(mask as i16)) | (t & (mask as i16));
         pos = (pos & !mask) | (i & mask);
         peak_abs = (peak_abs & !mask) | (abs_t & mask);
     }
 
-    // Set bit 7 if peak is positive (>=0)
-    let positive = 0u16.wrapping_sub(1u16.wrapping_sub((peak as u16) >> 15)); // 0xFFFF if positive
-    pos |= 128 & positive;
-
-    pos as u8
+    // Bit 7 is set for a nonnegative peak.
+    let negative = Choice::from_u16_lsb((peak as u16) >> 15);
+    pos as u8 | (negative.not().to_u8() << 7)
 }
 
 /// Encode message bytes into concatenated RM codewords.

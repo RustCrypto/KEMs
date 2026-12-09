@@ -37,14 +37,10 @@ pub(crate) static GF_LOG: [u16; 256] = [
     214, 244, 234, 168, 80, 88, 175,
 ];
 
-/// Expand a multiplier bit to a mask without letting Thumb-1 branch on it.
+/// Expand a field element bit to a mask, including when multiplication is inlined.
 #[inline]
 fn bit_mask(value: u16) -> u16 {
-    if cfg!(target_pointer_width = "64") {
-        (value & 1).wrapping_neg()
-    } else {
-        ctutils::Choice::from_u16_lsb(value).to_u16_mask()
-    }
+    ctutils::Choice::from_u16_lsb(value).to_u16_mask()
 }
 
 /// Constant-time GF(2^8) multiplication.
