@@ -4,9 +4,9 @@ description = """
 Pure Rust implementation of Key Encapsulation Mechanism (KEM) adapters for Elliptic Curve
 Diffie Hellman (ECDH) protocols
 """
-version = "0.1.0-rc.0"
+version = "0.1.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/RustCrypto/KEMs/tree/master/dhkem"
 categories = ["cryptography"]
@@ -14,23 +14,26 @@ keywords = ["crypto", "ecdh", "ecc"]
 readme = "README.md"
 
 [dependencies]
-hkdf = "0.13.0-rc.5"
+ctutils = "0.4.5"
+hkdf = "0.13"
 kem = "0.3"
 rand_core = "0.10"
 
 # optional dependencies
-elliptic-curve = { version = "0.14.0-rc.28", optional = true, default-features = false }
-k256 = { version = "0.14.0-rc.7", optional = true, default-features = false, features = ["arithmetic"] }
-p256 = { version = "0.14.0-rc.7", optional = true, default-features = false, features = ["arithmetic"] }
-p384 = { version = "0.14.0-rc.7", optional = true, default-features = false, features = ["arithmetic"] }
-p521 = { version = "0.14.0-rc.7", optional = true, default-features = false, features = ["arithmetic"] }
-x25519 = { version = "3.0.0-pre.6", package = "x25519-dalek", optional = true, default-features = false }
-zeroize = { version = "1.8.1", optional = true, default-features = false }
+elliptic-curve = { version = "0.14", optional = true, default-features = false }
+k256 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
+p256 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
+p384 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
+p521 = { version = "0.14", optional = true, default-features = false, features = ["arithmetic"] }
+x25519 = { version = "3", package = "x25519-dalek", optional = true, default-features = false }
+curve25519-dalek = { version = "5", optional = true, default-features = false }
+zeroize = { version = "1.9", optional = true, default-features = false }
 
 [dev-dependencies]
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hex-literal = "1"
-hkdf = "0.13.0-rc.5"
+hkdf = "0.13"
+rand = "0.10.3"
 sha2 = "0.11"
 
 [features]
@@ -42,12 +45,11 @@ k256 = ["dep:k256", "ecdh"]
 p256 = ["dep:p256", "ecdh"]
 p384 = ["dep:p384", "ecdh"]
 p521 = ["dep:p521", "ecdh"]
-x25519 = ["dep:x25519", "x25519/static_secrets"]
-zeroize = ["dep:zeroize"]
+x25519 = ["dep:x25519", "dep:curve25519-dalek", "x25519/static_secrets"]
+zeroize = ["dep:zeroize", "x25519?/zeroize"]
 
 [lints]
 workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
-rustdoc-args = ["--cfg", "docsrs"]

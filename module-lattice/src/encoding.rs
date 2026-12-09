@@ -4,9 +4,9 @@ use array::{
 };
 use core::fmt::Debug;
 use core::ops::{Div, Mul, Rem};
-use num_traits::One;
 
 use super::algebra::{Elem, Field, NttPolynomial, NttVector, Polynomial, Vector};
+use super::fixed_width::FixedWidthInt;
 use super::truncate::Truncate;
 
 /// An array length with other useful properties
@@ -86,9 +86,16 @@ where
     }
 }
 
-/// FIPS 203: Algorithm 4 `ByteEncode_d`.
+/// FIPS 203: Algorithm 5 `ByteEncode_d`.
 /// FIPS 204: Algorithm 16 `SimpleBitPack`.
 pub fn byte_encode<F: Field, D: EncodingSize>(vals: &DecodedValue<F>) -> EncodedPolynomial<D> {
+    pack::<D, _>(vals, |x| x.0.into())
+}
+
+pub(crate) fn pack<D: EncodingSize, T>(
+    vals: &Array<T, U256>,
+    value: impl Fn(&T) -> u128,
+) -> EncodedPolynomial<D> {
     let val_step = D::ValueStep::USIZE;
     let byte_step = D::ByteStep::USIZE;
 
@@ -99,8 +106,7 @@ pub fn byte_encode<F: Field, D: EncodingSize>(vals: &DecodedValue<F>) -> Encoded
     for (v, b) in vc.zip(bc) {
         let mut x = 0u128;
         for (j, vj) in v.iter().enumerate() {
-            let vj: u128 = vj.0.into();
-            x |= vj << (D::USIZE * j);
+            x |= value(vj) << (D::USIZE * j);
         }
 
         let xb = x.to_le_bytes();
@@ -110,14 +116,28 @@ pub fn byte_encode<F: Field, D: EncodingSize>(vals: &DecodedValue<F>) -> Encoded
     bytes
 }
 
-/// FIPS 203: Algorithm 5 `ByteDecode_d(F)`
+/// FIPS 203: Algorithm 6 `ByteDecode_d(F)`.
 /// FIPS 204: Algorithm 18 `SimpleBitUnpack`
 pub fn byte_decode<F: Field, D: EncodingSize>(bytes: &EncodedPolynomial<D>) -> DecodedValue<F> {
+    unpack::<F, D, _>(bytes, |x| {
+        let val = x.value();
+        // FIPS 203 ByteDecode_12 uses q = 3329. A 12-bit value is below 2q.
+        Elem::new(if D::USIZE == 12 {
+            F::small_reduce(val)
+        } else {
+            val
+        })
+    })
+}
+
+pub(crate) fn unpack<F: Field, D: EncodingSize, T: Default>(
+    bytes: &EncodedPolynomial<D>,
+    from_coefficient: impl Fn(FixedWidthInt<F, D>) -> T,
+) -> Array<T, U256> {
     let val_step = D::ValueStep::USIZE;
     let byte_step = D::ByteStep::USIZE;
-    let mask = (F::Int::one() << D::USIZE) - F::Int::one();
 
-    let mut vals = DecodedValue::default();
+    let mut vals = Array::<T, U256>::default();
 
     let vc = vals.chunks_mut(val_step);
     let bc = bytes.chunks(byte_step);
@@ -128,14 +148,7 @@ pub fn byte_decode<F: Field, D: EncodingSize>(bytes: &EncodedPolynomial<D>) -> D
         let x = u128::from_le_bytes(xb);
         for (j, vj) in v.iter_mut().enumerate() {
             let val = F::Int::truncate(x >> (D::USIZE * j));
-            vj.0 = val & mask;
-
-            // Special case for FIPS 203. For 12-bit values (max 4095) with Q = 3329,
-            // the masked value is always in [0, 2Q), so `small_reduce` is exact and
-            // avoids the hardware UDIV that `% F::Q` would emit.
-            if D::USIZE == 12 {
-                vj.0 = F::small_reduce(vj.0);
-            }
+            *vj = from_coefficient(FixedWidthInt::new(val));
         }
     }
 

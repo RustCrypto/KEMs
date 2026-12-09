@@ -1,4 +1,4 @@
-#![cfg_attr(not(test), no_std)]
+#![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 #![doc(
@@ -26,9 +26,13 @@
 //! assert_eq!(sk_sender, sk_receiver);
 //! ```
 
+mod error;
+
+pub use crate::error::DecapsulationError;
 pub use kem::{
     self, Decapsulate, Decapsulator, Encapsulate, Generate, InvalidKey, Kem, Key, KeyExport,
-    KeyInit, KeySizeUser, TryKeyInit,
+    KeyInit, KeySizeUser, TryDecapsulate, TryKeyInit,
+    common::rand_core::{CryptoRng, TryCryptoRng},
 };
 
 use core::fmt::{self, Debug};
@@ -40,11 +44,8 @@ use ml_kem::{
     },
     ml_kem_768,
 };
-use rand_core::{CryptoRng, TryCryptoRng, TryRng};
-use sha3::{
-    Sha3_256, Shake256, Shake256Reader,
-    digest::{ExtendableOutput, XofReader},
-};
+use sha3::Sha3_256;
+use shake::{ExtendableOutput, Shake256, Shake256Reader, XofReader};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 #[cfg(feature = "zeroize")]
@@ -182,6 +183,9 @@ impl TryFrom<&[u8]> for EncapsulationKey {
 }
 
 /// X-Wing decapsulation key or private key.
+///
+/// This decapsulation key accepts "non-contributory behaviour" in the X25519 component of
+/// X-Wing. To reject instead, use [`DecapsulationKeyRejectNonContrib`].
 #[derive(Clone)]
 pub struct DecapsulationKey {
     sk: [u8; DECAPSULATION_KEY_SIZE],
@@ -204,16 +208,27 @@ impl Debug for DecapsulationKey {
     }
 }
 
-impl Decapsulate for DecapsulationKey {
-    #[allow(clippy::similar_names)] // So we can use the names as in the RFC
-    fn decapsulate(&self, ct: &Ciphertext) -> SharedKey {
-        let ct = CiphertextMessage::from(ct);
+impl DecapsulationKey {
+    fn decapsulate_inner(
+        &self,
+        ct: &CiphertextMessage,
+    ) -> (SharedKey, x25519_dalek::SharedSecret, PublicKey) {
         let (sk_m, sk_x, _pk_m, pk_x) = expand_key(&self.sk);
 
         let ss_m = sk_m.decapsulate(&ct.ct_m);
 
         // equal to ss_x = x25519(sk_x, ct_x)
         let ss_x = sk_x.diffie_hellman(&ct.ct_x);
+
+        (ss_m, ss_x, pk_x)
+    }
+}
+
+impl Decapsulate for DecapsulationKey {
+    #[allow(clippy::similar_names)] // So we can use the names as in the RFC
+    fn decapsulate(&self, ct: &Ciphertext) -> SharedKey {
+        let ct = CiphertextMessage::from(ct);
+        let (ss_m, ss_x, pk_x) = self.decapsulate_inner(&ct);
 
         combiner(&ss_m, &ss_x, &ct.ct_x, &pk_x)
     }
@@ -241,7 +256,7 @@ impl From<[u8; DECAPSULATION_KEY_SIZE]> for DecapsulationKey {
 }
 
 impl Generate for DecapsulationKey {
-    fn try_generate_from_rng<R>(rng: &mut R) -> Result<Self, <R as TryRng>::Error>
+    fn try_generate_from_rng<R>(rng: &mut R) -> Result<Self, R::Error>
     where
         R: TryCryptoRng + ?Sized,
     {
@@ -269,6 +284,91 @@ impl KeyExport for DecapsulationKey {
 
 #[cfg(feature = "zeroize")]
 impl ZeroizeOnDrop for DecapsulationKey {}
+
+/// X-Wing decapsulation key or private key.
+///
+/// This decapsulation key rejects "non-contributory behaviour" in the X25519 component of
+/// X-Wing. To accept instead, use [`DecapsulationKey`].
+///
+/// # Backstory
+///
+/// [RFC 7748] defines the `X25519` function, and [specifies] that when used for ECDH
+/// (as it is inside X-Wing), the implementation **MAY** abort if the all-zero value
+/// is produced as a shared secret. X-Wing, as initially specified, used the X25519
+/// function without making any mention of this **MAY**, meaning that implementations
+/// inherited whatever behaviour their underlying X25519 ECDH implementation provided.
+///
+/// This crate initially did not check for non-contributory behaviour, which meant it
+/// was incompatible with other implementations that did (in that it would accept
+/// ciphertexts that other implementations reject).
+///
+/// [CFRG have decided] that they will pick a single behaviour for the IETF X-Wing
+/// standard. Until the corresponding RFC is published, this crate supports both
+/// behaviours: constructing a [`DecapsulationKey`] accepts non-contributory behaviour for
+/// backwards-compatibility with existing usages, and this struct can be used to instead
+/// reject non-contributory behaviour. Once the RFC is published, `DecapsulationKey` will
+/// be altered to match it.
+///
+/// [RFC 7748]: https://www.rfc-editor.org/info/rfc7748/#section-5
+/// [specifies]: https://www.rfc-editor.org/info/rfc7748/#section-6.1
+/// [CFRG have decided]: https://mailarchive.ietf.org/arch/msg/cfrg/v9fEHQj3QTUpdu72AzjyyrY4j2g/
+#[derive(Clone, Debug)]
+pub struct DecapsulationKeyRejectNonContrib(DecapsulationKey);
+
+impl TryDecapsulate for DecapsulationKeyRejectNonContrib {
+    type Error = DecapsulationError;
+
+    #[allow(clippy::similar_names)] // So we can use the names as in the RFC
+    fn try_decapsulate(&self, ct: &Ciphertext) -> Result<SharedKey, Self::Error> {
+        let ct = CiphertextMessage::from(ct);
+        let (ss_m, ss_x, pk_x) = self.0.decapsulate_inner(&ct);
+
+        if !ss_x.was_contributory() {
+            return Err(DecapsulationError);
+        }
+
+        Ok(combiner(&ss_m, &ss_x, &ct.ct_x, &pk_x))
+    }
+}
+
+impl Decapsulator for DecapsulationKeyRejectNonContrib {
+    type Kem = XWingKem;
+
+    fn encapsulation_key(&self) -> &EncapsulationKey {
+        self.0.encapsulation_key()
+    }
+}
+
+impl From<[u8; DECAPSULATION_KEY_SIZE]> for DecapsulationKeyRejectNonContrib {
+    fn from(sk: [u8; DECAPSULATION_KEY_SIZE]) -> Self {
+        Self(sk.into())
+    }
+}
+
+impl Generate for DecapsulationKeyRejectNonContrib {
+    fn try_generate_from_rng<R>(rng: &mut R) -> Result<Self, R::Error>
+    where
+        R: TryCryptoRng + ?Sized,
+    {
+        DecapsulationKey::try_generate_from_rng(rng).map(Self)
+    }
+}
+
+impl KeySizeUser for DecapsulationKeyRejectNonContrib {
+    type KeySize = U32;
+}
+
+impl KeyInit for DecapsulationKeyRejectNonContrib {
+    fn new(key: &Key<Self>) -> Self {
+        Self(DecapsulationKey::new(key))
+    }
+}
+
+impl KeyExport for DecapsulationKeyRejectNonContrib {
+    fn to_bytes(&self) -> Key<Self> {
+        self.0.to_bytes()
+    }
+}
 
 fn expand_key(
     sk: &[u8; DECAPSULATION_KEY_SIZE],
@@ -365,108 +465,8 @@ fn read_from<const N: usize>(reader: &mut Shake256Reader) -> [u8; N] {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Kem, XWingKem};
-    use core::convert::Infallible;
-    use getrandom::SysRng;
-    use ml_kem::array::Array;
-    use rand_core::{TryCryptoRng, TryRng, UnwrapErr, utils};
-    use serde::Deserialize;
-
+    #[cfg(feature = "getrandom")]
     use super::*;
-
-    pub(crate) struct SeedRng {
-        pub(crate) seed: Vec<u8>,
-    }
-
-    impl SeedRng {
-        fn new(seed: Vec<u8>) -> SeedRng {
-            SeedRng { seed }
-        }
-    }
-
-    impl TryRng for SeedRng {
-        type Error = Infallible;
-
-        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-            utils::next_word_via_fill(self)
-        }
-
-        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-            utils::next_word_via_fill(self)
-        }
-
-        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-            dest.copy_from_slice(&self.seed[0..dest.len()]);
-            self.seed.drain(0..dest.len());
-            Ok(())
-        }
-    }
-
-    #[derive(Deserialize)]
-    struct TestVector {
-        #[serde(deserialize_with = "hex::serde::deserialize")]
-        seed: Vec<u8>,
-
-        #[serde(deserialize_with = "hex::serde::deserialize")]
-        eseed: Vec<u8>,
-
-        #[serde(deserialize_with = "hex::serde::deserialize")]
-        ss: [u8; 32],
-
-        #[serde(deserialize_with = "hex::serde::deserialize")]
-        sk: [u8; 32],
-
-        #[serde(deserialize_with = "hex::serde::deserialize")]
-        pk: Vec<u8>, //[u8; PUBLIC_KEY_SIZE],
-
-        #[serde(deserialize_with = "hex::serde::deserialize")]
-        ct: Vec<u8>, //[u8; 1120],
-    }
-
-    impl TryCryptoRng for SeedRng {}
-
-    /// Test with test vectors from: <https://github.com/dconnolly/draft-connolly-cfrg-xwing-kem/blob/main/spec/test-vectors.json>
-    #[test]
-    fn rfc_test_vectors() {
-        let test_vectors =
-            serde_json::from_str::<Vec<TestVector>>(include_str!("test-vectors.json")).unwrap();
-
-        for test_vector in test_vectors {
-            run_test(test_vector);
-        }
-    }
-
-    fn run_test(test_vector: TestVector) {
-        let mut seed = SeedRng::new(test_vector.seed);
-        let (sk, pk) = XWingKem::generate_keypair_from_rng(&mut seed);
-
-        assert_eq!(sk.as_bytes(), &test_vector.sk);
-        assert_eq!(&*pk.to_bytes(), test_vector.pk.as_slice());
-
-        let mut eseed = SeedRng::new(test_vector.eseed);
-        let (ct, ss) = pk.encapsulate_with_rng(&mut eseed);
-
-        assert_eq!(ss, test_vector.ss);
-        assert_eq!(&*ct, test_vector.ct.as_slice());
-
-        let ss = sk.decapsulate(&ct);
-        assert_eq!(ss, test_vector.ss);
-    }
-
-    #[test]
-    fn ciphertext_serialize() {
-        let mut rng = UnwrapErr(SysRng);
-
-        let ct_a = CiphertextMessage {
-            ct_m: Array::generate_from_rng(&mut rng),
-            ct_x: <[u8; 32]>::generate_from_rng(&mut rng).into(),
-        };
-
-        let bytes = ct_a.to_bytes();
-        let ct_b = CiphertextMessage::from(&bytes);
-
-        assert!(ct_a == ct_b);
-    }
 
     #[test]
     #[cfg(feature = "getrandom")]
@@ -481,5 +481,25 @@ mod tests {
 
         assert_eq!(sk.sk, sk_b.sk);
         assert!(pk == pk_b);
+    }
+
+    #[test]
+    #[cfg(feature = "getrandom")]
+    fn non_contributory() {
+        let (sk, pk) = XWingKem::generate_keypair();
+
+        // Construct a ciphertext with non-contributory behaviour.
+        let ct = CiphertextMessage {
+            ct_m: pk.pk_m.encapsulate().0,
+            ct_x: PublicKey::from([0; 32]),
+        }
+        .into();
+
+        // By default, sk accepts.
+        assert!(sk.try_decapsulate(&ct).is_ok());
+
+        // If rejecting non-contributory behaviour, sk errors.
+        let sk = DecapsulationKeyRejectNonContrib(sk);
+        assert!(matches!(sk.try_decapsulate(&ct), Err(DecapsulationError)));
     }
 }

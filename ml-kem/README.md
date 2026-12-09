@@ -30,6 +30,12 @@ In summary, ML-KEM stands at the forefront of post-quantum cryptography, offerin
 and efficiency in key encapsulation mechanisms to safeguard sensitive communications in an era where
 quantum computers potentially pose a looming threat.
 
+## Hardware acceleration
+
+On `x86` and `x86_64`, ML-KEM detects AVX2 at runtime for NTT-domain operand preparation
+and multiply-accumulate. The default build supports both AVX2 and the portable fallback,
+including in `no_std` applications.
+
 ## Features
 
 The following features are provided by this crate:
@@ -79,7 +85,7 @@ dual licensed as above, without any additional terms or conditions.
 [build-image]: https://github.com/RustCrypto/KEMs/actions/workflows/ml-kem.yml/badge.svg
 [build-link]: https://github.com/RustCrypto/KEMs/actions/workflows/ml-kem.yml
 [license-image]: https://img.shields.io/badge/license-Apache2.0/MIT-blue.svg
-[rustc-image]: https://img.shields.io/badge/rustc-1.85+-blue.svg
+[rustc-image]: https://img.shields.io/badge/rustc-1.87+-blue.svg
 [chat-image]: https://img.shields.io/badge/zulip-join_chat-blue.svg
 [chat-link]: https://rustcrypto.zulipchat.com/#narrow/stream/406484-KEMs
 

@@ -4,8 +4,10 @@ on:
     tags: [
       "dhkem/v**",
       "frodo-kem/v**",
+      "hqc-kem/v**",
       "ml-kem/v**",
       "module-lattice/v**",
+      "sntrup-kem/v**",
       "x-wing/v**"
     ]
 
@@ -16,7 +18,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
 

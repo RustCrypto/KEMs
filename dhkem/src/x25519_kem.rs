@@ -1,7 +1,11 @@
-use crate::{DecapsulationKey, EncapsulationKey};
+//! KEM which uses the X25519 Diffie-Hellman function.
+
+use crate::{DecapsulationKey, EncapsulationKey, Error, HpkeKemId};
+use ctutils::CtEq;
+use curve25519_dalek::scalar::clamp_integer;
 use kem::{
-    Decapsulate, Decapsulator, Encapsulate, Generate, InvalidKey, Kem, Key, KeyExport, KeyInit,
-    KeySizeUser, TryKeyInit,
+    Decapsulator, Encapsulate, Generate, InvalidKey, Kem, Key, KeyExport, KeyInit, KeySizeUser,
+    TryDecapsulate, TryKeyInit,
     common::array::{Array, sizes::U32},
 };
 use rand_core::{CryptoRng, TryCryptoRng};
@@ -27,6 +31,10 @@ impl Kem for X25519Kem {
     type EncapsulationKey = X25519EncapsulationKey;
     type CiphertextSize = U32;
     type SharedKeySize = U32;
+}
+
+impl HpkeKemId for X25519Kem {
+    const KEM_ID: u16 = 0x20;
 }
 
 /// Elliptic Curve Diffie-Hellman Decapsulation Key (i.e. secret decryption key)
@@ -67,7 +75,7 @@ impl KeyInit for X25519DecapsulationKey {
 /// [RFC9810 §7.1.2]: https://datatracker.ietf.org/doc/html/rfc9180#section-7.1.2
 impl KeyExport for X25519DecapsulationKey {
     fn to_bytes(&self) -> Key<Self> {
-        self.dk.to_bytes().into()
+        clamp_integer(self.dk.to_bytes()).into()
     }
 }
 
@@ -87,10 +95,23 @@ impl Generate for X25519DecapsulationKey {
 /// To produce something suitable for e.g. symmetric key(s), use the [`Expander`] type to derive
 /// output keys.
 /// </div>
-impl Decapsulate for X25519DecapsulationKey {
-    fn decapsulate(&self, encapsulated_key: &Ciphertext) -> SharedKey {
+impl TryDecapsulate for X25519DecapsulationKey {
+    type Error = Error;
+
+    #[inline]
+    fn try_decapsulate(&self, encapsulated_key: &Ciphertext) -> Result<SharedKey, Error> {
         let public_key = PublicKey::from(encapsulated_key.0);
-        self.dk.diffie_hellman(&public_key).to_bytes().into()
+        let sk = self.dk.diffie_hellman(&public_key).to_bytes();
+
+        // From RFC9810 §7.1.4. Validation of Inputs and Outputs:
+        // > For X25519 and X448, public keys and Diffie-Hellman outputs MUST be validated as
+        // > described in RFC7748. In particular, recipients MUST check whether the Diffie-Hellman
+        // > shared secret is the all-zero value and abort if so.
+        if sk.ct_eq(&[0u8; 32]).into() {
+            return Err(Error::Decapsulation);
+        }
+
+        Ok(sk.into())
     }
 }
 
@@ -157,5 +178,22 @@ impl Encapsulate for X25519EncapsulationKey {
         let pk = PublicKey::from(&sk);
         let ss = sk.diffie_hellman(&self.0);
         (pk.to_bytes().into(), ss.to_bytes().into())
+    }
+}
+
+// Regression test: DHKEM(X25519) serialized private keys MUST be clamped
+// Issue: https://github.com/RustCrypto/KEMs/issues/401
+#[test]
+fn regression_unclamped_privkey() {
+    let mut rng = rand::rng();
+
+    // Clamping affects 5 bits. The likelihood that they're all set correctly by chance is 2^-5.
+    // The liklihood that this happens 30 times in a row is 2^(-150).
+    for _ in 0..30 {
+        let dk = X25519DecapsulationKey::generate_from_rng(&mut rng);
+        let dk_bytes = dk.to_bytes().into();
+        // You can test it's clamped by just clamping again and seeing if anything changed. This is
+        // because clamping is idempotent.
+        assert_eq!(dk_bytes, clamp_integer(dk_bytes));
     }
 }

@@ -1,12 +1,14 @@
 use crate::B32;
 use crate::algebra::{
-    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, Vector, matrix_sample_ntt, sample_poly_cbd,
-    sample_poly_vec_cbd,
+    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, Vector, matrix_multiply, matrix_sample_ntt,
+    matrix_transpose_multiply, multiply_accumulate, ntt_vector_add, poly_add, poly_sub, prepare,
+    sample_poly_cbd, sample_poly_vec_cbd, vector_add,
 };
 use crate::compress::{Compress, Decompress};
 use crate::crypto::{G, PRF};
 use crate::param::{EncodedDecryptionKey, EncodedEncryptionKey, PkeParams};
 use array::typenum::{U1, Unsigned};
+use core::fmt;
 use kem::{Ciphertext, InvalidKey};
 use module_lattice::{
     Encode, FixedWidthPolynomial, FixedWidthVector,
@@ -18,12 +20,22 @@ use zeroize::Zeroize;
 
 /// A `DecryptionKey` provides the ability to generate a new key pair, and decrypt an
 /// encrypted value.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default)]
 pub(crate) struct DecryptionKey<P>
 where
     P: PkeParams,
 {
     s_hat: NttVector<P::K>,
+}
+
+// Don't print the secret vector `s_hat`
+impl<P> fmt::Debug for DecryptionKey<P>
+where
+    P: PkeParams,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecryptionKey").finish_non_exhaustive()
+    }
 }
 
 impl<P> CtEq for DecryptionKey<P>
@@ -77,11 +89,16 @@ where
         let e_hat = e.ntt();
 
         // Compute the public value
-        let t_hat = &(&A_hat * &s_hat) + &e_hat;
+        let t_hat = ntt_vector_add(&matrix_multiply(&A_hat.0, &prepare(&s_hat)), &e_hat);
 
         // Assemble the keys
         let dk = DecryptionKey { s_hat };
-        let ek = EncryptionKey { t_hat, rho };
+        let ek = EncryptionKey {
+            t_hat,
+            rho,
+            #[cfg(feature = "alloc")]
+            A_hat,
+        };
         (dk, ek)
     }
 
@@ -90,16 +107,13 @@ where
     pub(crate) fn decrypt(&self, ciphertext: &Ciphertext<P>) -> B32 {
         let (c1, c2) = P::split_ct(ciphertext);
 
-        let u_compressed: FixedWidthVector<_, P::K, P::Du> = Encode::<P::Du>::decode(c1);
-        let u: Vector<P::K> = u_compressed.decompress();
-
-        let v_compressed: FixedWidthPolynomial<_, P::Dv> = Encode::<P::Dv>::decode(c2);
-        let v: Polynomial = v_compressed.decompress();
+        let u = FixedWidthVector::<_, P::K, P::Du>::decode(c1).decompress();
+        let v = FixedWidthPolynomial::<_, P::Dv>::decode(c2).decompress();
 
         let u_hat = u.ntt();
-        let sTu = (&self.s_hat * &u_hat).ntt_inverse();
-        let w = &v - &sTu;
-        Encode::<U1>::encode(&Compress::<U1>::compress(w))
+        let sTu = multiply_accumulate(&self.s_hat, &prepare(&u_hat)).ntt_inverse();
+        let w = poly_sub(&v, &sTu);
+        Compress::<U1>::compress(w).encode()
     }
 
     /// Represent this decryption key as a byte array `(s_hat)`
@@ -116,14 +130,45 @@ where
 
 /// An `EncryptionKey` provides the ability to encrypt a value so that it can only be
 /// decrypted by the holder of the corresponding decapsulation key.
-#[derive(Clone, Default, Debug, Eq, PartialEq)]
+///
+/// No `Default`: the cached matrix must match `rho`.
+#[derive(Clone)]
 pub(crate) struct EncryptionKey<P>
 where
     P: PkeParams,
 {
     t_hat: NttVector<P::K>,
     rho: B32,
+
+    /// Public `A_hat` expanded from `rho`, cached because expanding it dominates `encrypt`.
+    #[cfg(feature = "alloc")]
+    A_hat: NttMatrix<P::K>,
 }
+
+// Leaves out `A_hat`, which follows from `rho`
+impl<P> fmt::Debug for EncryptionKey<P>
+where
+    P: PkeParams,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptionKey")
+            .field("t_hat", &self.t_hat)
+            .field("rho", &self.rho)
+            .finish()
+    }
+}
+
+// Leaves out `A_hat`, which follows from `rho`
+impl<P> PartialEq for EncryptionKey<P>
+where
+    P: PkeParams,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.t_hat == other.t_hat && self.rho == other.rho
+    }
+}
+
+impl<P> Eq for EncryptionKey<P> where P: PkeParams {}
 
 impl<P> EncryptionKey<P>
 where
@@ -132,25 +177,30 @@ where
     /// Encrypt the specified message for the holder of the corresponding decryption key, using the
     /// provided randomness, according the `K-PKE.Encrypt` procedure.
     pub(crate) fn encrypt(&self, message: &B32, randomness: &B32) -> Ciphertext<P> {
+        // Algorithm 14 order: the matrix (steps 4-8) before the secrets (steps 9-17).
+        #[cfg(feature = "alloc")]
+        let A_hat = &self.A_hat;
+        #[cfg(not(feature = "alloc"))]
+        let A_hat = &matrix_sample_ntt::<P::K>(&self.rho, false);
+
         let r = sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0);
         let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8);
 
         let prf_output = PRF::<P::Eta2>(randomness, 2 * P::K::U8);
         let e2: Polynomial = sample_poly_cbd::<P::Eta2>(&prf_output);
 
-        let A_hat_t: NttMatrix<P::K> = matrix_sample_ntt(&self.rho, true);
         let r_hat: NttVector<P::K> = r.ntt();
-        let ATr: Vector<P::K> = (&A_hat_t * &r_hat).ntt_inverse();
-        let u = ATr + e1;
+        let r_hat = prepare(&r_hat);
+        let ATr: Vector<P::K> = matrix_transpose_multiply(&A_hat.0, &r_hat).ntt_inverse();
+        let u = vector_add(&ATr, &e1);
 
-        let mu_compressed: FixedWidthPolynomial<_, U1> = Encode::<U1>::decode(message);
-        let mu: Polynomial = mu_compressed.decompress();
+        let mu = FixedWidthPolynomial::<_, U1>::decode(message).decompress();
 
-        let tTr: Polynomial = (&self.t_hat * &r_hat).ntt_inverse();
-        let v = &(&tTr + &e2) + &mu;
+        let tTr: Polynomial = multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse();
+        let v = poly_add(&poly_add(&tTr, &e2), &mu);
 
-        let c1 = Encode::<P::Du>::encode(&Compress::<P::Du>::compress(u));
-        let c2 = Encode::<P::Dv>::encode(&Compress::<P::Dv>::compress(v));
+        let c1 = Compress::<P::Du>::compress(u).encode();
+        let c2 = Compress::<P::Dv>::compress(v).encode();
         P::concat_ct(c1, c2)
     }
 
@@ -166,12 +216,8 @@ where
     /// Returns [`InvalidKey`] in the event that the key fails the encapsulation key checks
     /// specified in FIPS 203 §7.2.
     pub(crate) fn from_bytes(enc: &EncodedEncryptionKey<P>) -> Result<Self, InvalidKey> {
-        let (t_hat, rho) = P::split_ek(enc);
-        let t_hat = P::decode_u12(t_hat);
-        let ret = Self {
-            t_hat,
-            rho: rho.clone(),
-        };
+        let (t_hat_enc, rho) = P::split_ek(enc);
+        let t_hat = P::decode_u12(t_hat_enc);
 
         // Check the candidate encapsulation key is valid using the method specified in FIPS 203
         // §7.2 ML-KEM Encapsulation:
@@ -198,12 +244,18 @@ where
         //
         // #1 is performed by the `EncodedEncryptionKey` type, and the following check vicariously
         // performs #2 by encoding the integer-mod-q array using our implementation of ByteEncode₁₂
-        // and comparing the resulting serialization to see if it round-trips.
-        if &ret.to_bytes() == enc {
-            Ok(ret)
-        } else {
-            Err(InvalidKey)
+        // and comparing the resulting serialization to see if it round-trips. It runs before
+        // expanding `A_hat`, so invalid keys are rejected cheaply.
+        if P::encode_u12(&t_hat) != *t_hat_enc {
+            return Err(InvalidKey);
         }
+
+        Ok(Self {
+            t_hat,
+            rho: rho.clone(),
+            #[cfg(feature = "alloc")]
+            A_hat: matrix_sample_ntt(rho, false),
+        })
     }
 }
 
@@ -288,5 +340,34 @@ mod test {
         key_inequality_test::<MlKem512>();
         key_inequality_test::<MlKem768>();
         key_inequality_test::<MlKem1024>();
+    }
+
+    /// `PartialEq` compares `t_hat` and `rho`.
+    #[test]
+    fn encryption_key_equality() {
+        let (_, ek) = DecryptionKey::<MlKem768>::generate(&B32::from([1; 32]));
+        assert_eq!(ek, ek.clone());
+
+        let mut other_rho = ek.clone();
+        other_rho.rho[0] ^= 1;
+        assert_ne!(ek, other_rho);
+
+        let mut other_t_hat = ek.clone();
+        other_t_hat.t_hat.0[0].0[0].0 ^= 1;
+        assert_ne!(ek, other_t_hat);
+    }
+
+    /// `Debug` matches the former derived output and omits the cache.
+    #[test]
+    fn encryption_key_debug() {
+        extern crate alloc;
+        use alloc::format;
+
+        let (_, ek) = DecryptionKey::<MlKem768>::generate(&B32::from([1; 32]));
+        let expected = format!(
+            "EncryptionKey {{ t_hat: {:?}, rho: {:?} }}",
+            ek.t_hat, ek.rho
+        );
+        assert_eq!(format!("{ek:?}"), expected);
     }
 }

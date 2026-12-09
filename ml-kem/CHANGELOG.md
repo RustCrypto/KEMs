@@ -5,6 +5,75 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.7 (2026-12-08)
+### Security
+- Use fixed-iteration multiplication for secret coefficients on plain RV32I. The
+  compiler's software multiply can otherwise expose secret-dependent timing
+  during encapsulation and decapsulation.
+
+## 0.3.6 (2026-12-08)
+### Fixed
+- Restore the pre-0.3.5 ciphertext encoding for custom parameter sets with 15-bit
+  `Du` or `Dv`, while retaining the Cortex-M3 compression hardening ([#442]).
+
+### Changed
+- Use the shared 16-bit Montgomery NTT kernels from `module-lattice` v0.2.5 ([#427]).
+
+[#427]: https://github.com/RustCrypto/KEMs/pull/427
+[#442]: https://github.com/RustCrypto/KEMs/pull/442
+
+## 0.3.5 (2026-12-08)
+### Security
+- Avoid operand-dependent timing in `Compress_d` on Arm Cortex-M3 by replacing the
+  long multiplication on a secret-derived coefficient with 32-bit multiplies ([47ea724]).
+
+### Changed
+- Speed up key generation, encapsulation, and decapsulation with 16-bit NTT arithmetic.
+  The default `alloc` feature also caches the expanded public matrix, using 2 KiB per key
+  for ML-KEM-512, 4.5 KiB for ML-KEM-768, and 8 KiB for ML-KEM-1024 ([#421]).
+- Check the derived encapsulation key and shared secret in the Wycheproof semi-expanded
+  decapsulation tests ([#430]).
+
+[#421]: https://github.com/RustCrypto/KEMs/pull/421
+[#430]: https://github.com/RustCrypto/KEMs/pull/430
+[47ea724]: https://github.com/RustCrypto/KEMs/commit/47ea7244fe5bb935ae580d7959a021197fa19a8e
+
+## 0.3.4 (2026-10-31)
+### Changed
+- Improve performance by sampling NTT coefficients block-wise from the XOF ([#387])
+
+### Fixed
+- Redact secret key material from `Debug` output ([#394])
+- Harden equality testing ([#414])
+- Harden zeroization ([#415])
+
+### Security
+- Bump `ctutils` to v0.4.5; MSRV 1.87 ([#405])
+- Harden reduction using newly-hardened `ctutils` ([#409])
+- Bump `module-lattice` to v0.2.4 ([#413])
+
+[#387]: https://github.com/RustCrypto/KEMs/pull/387
+[#394]: https://github.com/RustCrypto/KEMs/pull/394
+[#405]: https://github.com/RustCrypto/KEMs/pull/405
+[#409]: https://github.com/RustCrypto/KEMs/pull/409
+[#414]: https://github.com/RustCrypto/KEMs/pull/414
+[#413]: https://github.com/RustCrypto/KEMs/pull/413
+[#415]: https://github.com/RustCrypto/KEMs/pull/415
+
+## 0.3.3 (2026-10-17)
+### Changed
+- Bump `sha3` to v0.12; use `shake` v0.1 ([#326])
+
+### Fixed
+- Unstable name collision warnings ([#393])
+
+### Security
+- Eliminate secret-dependent CBD table lookups ([#386])
+
+[#326]: https://github.com/RustCrypto/KEMs/pull/326
+[#386]: https://github.com/RustCrypto/KEMs/pull/386
+[#393]: https://github.com/RustCrypto/KEMs/pull/393
+
 ## 0.3.2 (2026-05-10)
 ### Added
 - Optional on-by-default heap offload support ([#310])

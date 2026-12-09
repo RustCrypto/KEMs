@@ -1,13 +1,13 @@
 [package]
 name = "x-wing"
 description = "Pure Rust implementation of the X-Wing Key Encapsulation Mechanism (draft 06)"
-version = "0.1.0-rc.0"
+version = "0.1.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 license = "Apache-2.0 OR MIT"
 readme = "README.md"
 homepage = "https://github.com/RustCrypto/KEMs/tree/master/x-wing"
-repository = "https://github.com/RustCrypto/KEMs/tree/master/x-wing"
+repository = "https://github.com/RustCrypto/KEMs"
 categories = ["cryptography", "no-std"]
 keywords = ["crypto", "x-wing", "xwing", "kem", "post-quantum"]
 exclude = ["src/test-vectors.json"]
@@ -20,13 +20,13 @@ hazmat = []
 
 [dependencies]
 kem = "0.3"
-ml-kem = { version = "0.3.0-rc.0", default-features = false, features = ["hazmat"] }
-rand_core = { version = "0.10", default-features = false }
-sha3 = { version = "0.11", default-features = false }
-x25519-dalek = { version = "3.0.0-pre.6", default-features = false, features = ["static_secrets"] }
+ml-kem = { version = "0.3", default-features = false, features = ["hazmat"] }
+sha3 = { version = "0.12", default-features = false }
+shake = { version = "0.1", default-features = false }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
 
 # optional dependencies
-zeroize = { version = "1.8.1", optional = true, default-features = true }
+zeroize = { version = "1.8.1", optional = true, default-features = false }
 
 [dev-dependencies]
 getrandom = { version = "0.4", features = ["sys_rng"] }
@@ -40,4 +40,3 @@ workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
-rustdoc-args = ["--cfg", "docsrs"]

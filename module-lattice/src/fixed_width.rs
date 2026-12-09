@@ -1,18 +1,12 @@
-use crate::algebra::{Elem, Field, Polynomial, Vector};
-use crate::encoding::{ArraySize, Encode, EncodingSize, VectorEncodingSize};
+use crate::Truncate;
+use crate::algebra::Field;
+use crate::encoding::{ArraySize, Encode, EncodingSize, VectorEncodingSize, pack, unpack};
 use array::{Array, typenum::U256};
 use core::marker::PhantomData;
 
-/// A value of width `D` bits, stored in `F::Int` for compatibility with the
-/// rest of the lattice algebra plumbing.
+/// An integer modulo `2^D`, stored in the coefficient type `F::Int`.
 ///
-/// Despite carrying an `F: Field` parameter, a [`FixedWidthInt`] is *not* a
-/// member of `F`; it is an element of `Z_{2^D}`.  The type exists so that
-/// compressed values (i.e., the codomain of `Compress_d` in FIPS 203) can be
-/// distinguished from field elements at the type level.
-///
-/// Multiplication is intentionally not provided: `Z_{2^D}` is not a prime
-/// field and the Barrett-reduced [`core::ops::Mul`] on [`Elem`] would be wrong here.
+/// FIPS 203 uses these integers to represent the output of `Compress_d`.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct FixedWidthInt<F: Field, D: EncodingSize> {
     val: F::Int,
@@ -20,11 +14,11 @@ pub struct FixedWidthInt<F: Field, D: EncodingSize> {
 }
 
 impl<F: Field, D: EncodingSize> FixedWidthInt<F, D> {
-    /// Create a new fixed-width value.  The caller is responsible for
-    /// ensuring `val < 2^D`; the type does not enforce this.
-    pub const fn new(val: F::Int) -> Self {
+    /// Keep the low `D` bits of an integer.
+    pub fn new(val: F::Int) -> Self {
+        let mask = 1u128.unbounded_shl(D::U32).wrapping_sub(1);
         Self {
-            val,
+            val: val & F::Int::truncate(mask),
             _phantom: PhantomData,
         }
     }
@@ -32,18 +26,6 @@ impl<F: Field, D: EncodingSize> FixedWidthInt<F, D> {
     /// Access the underlying integer.
     pub fn value(&self) -> F::Int {
         self.val
-    }
-}
-
-impl<F: Field, D: EncodingSize> From<Elem<F>> for FixedWidthInt<F, D> {
-    fn from(elem: Elem<F>) -> Self {
-        Self::new(elem.0)
-    }
-}
-
-impl<F: Field, D: EncodingSize> From<FixedWidthInt<F, D>> for Elem<F> {
-    fn from(fwi: FixedWidthInt<F, D>) -> Self {
-        Elem(fwi.val)
     }
 }
 
@@ -58,30 +40,15 @@ impl<F: Field, D: EncodingSize> FixedWidthPolynomial<F, D> {
     }
 }
 
-impl<F: Field, D: EncodingSize> From<Polynomial<F>> for FixedWidthPolynomial<F, D> {
-    fn from(poly: Polynomial<F>) -> Self {
-        Self(poly.0.iter().map(|&elem| elem.into()).collect())
-    }
-}
-
-impl<F: Field, D: EncodingSize> From<FixedWidthPolynomial<F, D>> for Polynomial<F> {
-    fn from(poly: FixedWidthPolynomial<F, D>) -> Self {
-        Polynomial::new(poly.0.iter().map(|&fwi| fwi.into()).collect())
-    }
-}
-
-impl<F: Field, D: EncodingSize> Encode<D> for FixedWidthPolynomial<F, D>
-where
-    Polynomial<F>: Encode<D>,
-{
-    type EncodedSize = <Polynomial<F> as Encode<D>>::EncodedSize;
+impl<F: Field, D: EncodingSize> Encode<D> for FixedWidthPolynomial<F, D> {
+    type EncodedSize = D::EncodedPolynomialSize;
 
     fn encode(&self) -> Array<u8, Self::EncodedSize> {
-        Encode::<D>::encode(&Polynomial::<F>::from(*self))
+        pack::<D, _>(&self.0, |x| x.value().into())
     }
 
     fn decode(enc: &Array<u8, Self::EncodedSize>) -> Self {
-        <Polynomial<F> as Encode<D>>::decode(enc).into()
+        Self(unpack::<F, D, _>(enc, core::convert::identity))
     }
 }
 
@@ -98,32 +65,19 @@ impl<F: Field, K: ArraySize, D: EncodingSize> FixedWidthVector<F, K, D> {
     }
 }
 
-impl<F: Field, K: ArraySize, D: EncodingSize> From<Vector<F, K>> for FixedWidthVector<F, K, D> {
-    fn from(vec: Vector<F, K>) -> Self {
-        Self(vec.0.into_iter().map(FixedWidthPolynomial::from).collect())
-    }
-}
-
-impl<F: Field, K: ArraySize, D: EncodingSize> From<FixedWidthVector<F, K, D>> for Vector<F, K> {
-    fn from(vec: FixedWidthVector<F, K, D>) -> Self {
-        Vector::new(vec.0.into_iter().map(Polynomial::from).collect())
-    }
-}
-
 impl<F, K, D> Encode<D> for FixedWidthVector<F, K, D>
 where
     F: Field,
     K: ArraySize,
     D: VectorEncodingSize<K>,
-    Vector<F, K>: Encode<D>,
 {
-    type EncodedSize = <Vector<F, K> as Encode<D>>::EncodedSize;
+    type EncodedSize = D::EncodedVectorSize;
 
     fn encode(&self) -> Array<u8, Self::EncodedSize> {
-        Encode::<D>::encode(&Vector::<F, K>::from(self.clone()))
+        D::flatten(self.0.iter().map(Encode::encode).collect())
     }
 
     fn decode(enc: &Array<u8, Self::EncodedSize>) -> Self {
-        <Vector<F, K> as Encode<D>>::decode(enc).into()
+        Self(D::unflatten(enc).map(FixedWidthPolynomial::decode))
     }
 }

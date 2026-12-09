@@ -1,6 +1,6 @@
 [package]
 name = "frodo-kem"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pure Rust implementation of FrodoKEM and eFrodoKEM"
 authors = ["The RustCrypto Team"]
 documentation = "https://docs.rs/frodo-kem"
@@ -12,7 +12,7 @@ exclude = ["tests/**", "bench/**", "examples/**", ".github/**"]
 license = "Apache-2.0 OR MIT"
 readme = "README.md"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 
 [features]
 default = [
@@ -58,13 +58,16 @@ std = []
 
 [dependencies]
 aes = { version = "0.9", optional = true }
+ctutils = "0.4.5"
 hex = { version = "0.4", optional = true }
+hybrid-array = { version = "0.4.13", features = ["extra-sizes"] }
+kem = "0.3"
 openssl-sys = { version = "0.9.104", optional = true }
 rand_core = { version = "0.10", features = [] }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serdect = "0.4"
-sha3 = "0.11"
-subtle = "2.6"
+sha3 = "0.12"
+shake = "0.1"
 thiserror = "2.0"
 zeroize = "1"
 
@@ -75,7 +78,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 hex = "0.4"
 hybrid-array = "0.4"
 chacha20 = { version = "0.10", features = ["rng"] }
-rstest = "0.26"
+rstest = "0.29"
 postcard = { version = "1.0", features = ["use-std"] }
 serde_bare = "0.5"
 serde_cbor = "0.11"

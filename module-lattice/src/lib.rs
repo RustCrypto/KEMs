@@ -16,18 +16,22 @@ mod algebra;
 /// Packing of polynomials into coefficients with a specified number of bits.
 mod encoding;
 
-/// Fixed-width integer values in `Z_{2^d}`, used to represent the codomain of
-/// the FIPS 203 `Compress_d` operation distinctly from prime-field elements.
+/// Fixed-width coefficients and their packed polynomial and vector encodings.
 mod fixed_width;
 
 /// Support for optional heap offload gated on the `alloc` feature.
 mod maybe_box;
 
+pub mod montgomery;
+
+pub mod ntt;
+
 /// Integer truncation support.
 mod truncate;
 
 pub use algebra::{
-    Elem, Field, MultiplyNtt, NttMatrix, NttPolynomial, NttVector, Polynomial, PrimeField, Vector,
+    Elem, Field, FullySplitNtt, MultiplyNtt, NttMatrix, NttPolynomial, NttVector, Polynomial,
+    Vector,
 };
 pub use encoding::{
     ArraySize, DecodedValue, Encode, EncodedPolynomial, EncodedPolynomialSize, EncodedVector,
@@ -37,5 +41,4 @@ pub use fixed_width::{FixedWidthInt, FixedWidthPolynomial, FixedWidthVector};
 pub use maybe_box::MaybeBox;
 pub use truncate::Truncate;
 
-#[cfg(feature = "ctutils")]
 pub use ctutils;
