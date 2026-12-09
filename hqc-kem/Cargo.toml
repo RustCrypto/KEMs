@@ -14,7 +14,7 @@ version = "0.1.0-rc.1"
 [features]
 default = ["kgen", "ecap", "dcap", "std"]
 std = ["alloc"]
-alloc = ["pkcs8?/alloc"]
+alloc = ["pkcs8?/alloc", "zeroize/alloc"]
 kgen = []
 ecap = []
 dcap = []
