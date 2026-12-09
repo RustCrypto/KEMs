@@ -20,6 +20,7 @@ HQC uses concatenated Reed-Solomon + Reed-Muller error correction with the Fujis
 - [HQC Official Site](https://pqc-hqc.org/) - Reference implementations, specifications, and KAT vectors
 - [HQC v5.1 Specification](https://pqc-hqc.org/doc/hqc_specifications_v5.1.pdf) - Full specification document (2026-11-09)
 - Tracks the [official reference implementation](https://gitlab.com/pqc-hqc/hqc) at tag `v5.1.0` (commit `06567cc`, 2026-10-26); all 100 official KAT vectors per level are verified
+- Keys saved by earlier versions of this crate are not compatible. Raw secret keys from earlier versions are rejected by length, but 32-byte seeds saved through PKCS#8 or `KeyExport` still load without error and derive a different key pair
 
 ## Security Levels
 
@@ -90,7 +91,7 @@ let ek_restored: EncapsulationKey<Hqc128Params> = pk_bytes.as_slice().try_into()
     .expect("invalid public key length");
 ```
 
-With the `serde` feature enabled, all types implement `Serialize` and `Deserialize`:
+With the `serde` feature enabled, all types implement `Serialize` and `Deserialize`. Deserializing a `DecapsulationKey` regenerates its encapsulation key, so it also needs `kgen` or `dcap`:
 
 ```toml
 [dependencies]
@@ -196,7 +197,7 @@ fn roundtrip<P: HqcParams>(rng: &mut impl rand::CryptoRng) {
 | `kgen` | Yes | Key generation (`HqcKem::generate_key`) |
 | `ecap` | Yes | Encapsulation (`EncapsulationKey::encapsulate`) |
 | `dcap` | Yes | Decapsulation (`DecapsulationKey::decapsulate`) |
-| `serde` | No | Serde `Serialize`/`Deserialize` for all types |
+| `serde` | No | Serde `Serialize`/`Deserialize` for all types (`DecapsulationKey` import also needs `kgen` or `dcap`) |
 
 ## Security
 
