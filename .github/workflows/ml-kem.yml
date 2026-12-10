@@ -66,7 +66,6 @@ jobs:
         runner:
           - ubuntu-latest
           - ubuntu-24.04-arm
-          # - macos-latest
         rust:
           - ${{needs.set-msrv.outputs.msrv}}
           - stable
@@ -83,6 +82,17 @@ jobs:
       - run: cargo test --no-default-features
       - run: cargo test
       - run: cargo test --all-features
+
+  macos:
+    name: test (macos-latest, stable)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: RustCrypto/actions/cargo-cache@master
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
 
   stack:
     name: Key import stack (${{ matrix.target }})
