@@ -3,6 +3,10 @@
 //! Inputs are fixed, so no RNG runs in timed loops. Outputs go through `black_box`.
 
 #![allow(missing_docs, clippy::unwrap_used)]
+#![allow(
+    deprecated,
+    reason = "the expanded key form is deprecated, and still decoded"
+)]
 
 use ::kem::{Decapsulate, KeyExport, KeyInit};
 use core::hint::black_box;
@@ -21,6 +25,7 @@ macro_rules! bench_parameter_set {
         let dk = Dk::new(&seed);
         let ek_bytes = dk.encapsulation_key().to_bytes();
         let ek = Ek::new(&ek_bytes).unwrap();
+        let dk_bytes = dk.to_expanded_bytes();
         let (ct, _) = ek.encapsulate_deterministic(&m);
         let mut bad_ct = ct.clone();
         bad_ct[0] ^= 1;
@@ -35,6 +40,11 @@ macro_rules! bench_parameter_set {
         // §7.2 checks plus H(ek).
         group.bench_function("ek_parse", |b| {
             b.iter(|| Ek::new(black_box(&ek_bytes)).unwrap());
+        });
+
+        // The legacy expanded form, which decodes the secret vector as well.
+        group.bench_function("expanded_dk_parse", |b| {
+            b.iter(|| Dk::from_expanded_bytes(black_box(&dk_bytes)).unwrap());
         });
 
         group.bench_function("encapsulate", |b| {

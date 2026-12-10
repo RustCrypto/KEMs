@@ -10,7 +10,10 @@
 //! know any details about object sizes.  For example, `VectorEncodingSize::flatten` needs to know
 //! that the size of an encoded vector is `K` times the size of an encoded polynomial.
 
-use crate::{B32, Ciphertext, Kem, algebra::NttVector};
+use crate::{
+    B32, Ciphertext, Kem,
+    algebra::{NttVector, byte_decode_12},
+};
 use array::{
     Array,
     typenum::{
@@ -111,8 +114,13 @@ where
         Encode::<U12>::encode(p)
     }
 
+    #[inline(never)]
     fn decode_u12(v: &EncodedNttVector<Self>) -> NttVector<Self::K> {
-        Encode::<U12>::decode(v)
+        let mut out = NttVector::<Self::K>::default();
+        for (polynomial, bytes) in out.0.iter_mut().zip(v.chunks_exact(384)) {
+            byte_decode_12(bytes, polynomial);
+        }
+        out
     }
 
     fn concat_ct(u: EncodedU<Self>, v: EncodedV<Self>) -> Ciphertext<Self> {

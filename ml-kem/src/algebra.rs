@@ -137,6 +137,34 @@ where
     }))
 }
 
+/// Algorithm 6: `ByteDecode_12` on the 384 bytes of one polynomial, written to `out`.
+///
+/// Each value is reduced modulo `q`, as the algorithm requires for `d = 12`. The input can be a
+/// secret key, so the reduction is arithmetic. Sixteen coefficients are in flight at a time, which
+/// keeps the stack frame small.
+#[allow(clippy::cast_possible_wrap, reason = "Q is below 2^15")]
+#[allow(clippy::cast_sign_loss, reason = "the value is in [0, q)")]
+#[inline(never)]
+pub(crate) fn byte_decode_12(bytes: &[u8], out: &mut NttPolynomial) {
+    const Q: i16 = BaseField::Q as i16;
+    debug_assert_eq!(bytes.len(), 384);
+
+    for (coefficients, bytes) in out.0.chunks_exact_mut(16).zip(bytes.chunks_exact(24)) {
+        // A 12-bit value less `q` is in `[-q, q)`.
+        let mut f = [0i16; 16];
+        for (pair, b) in f.chunks_exact_mut(2).zip(bytes.chunks_exact(3)) {
+            pair[0] = (i16::from(b[0]) | (i16::from(b[1] & 0xf) << 8)) - Q;
+            pair[1] = (i16::from(b[1] >> 4) | (i16::from(b[2]) << 4)) - Q;
+        }
+        // The masks are opaque, as in `canonicalize`, so that no select is formed from them.
+        let mut masks = f.map(|x| x >> 15);
+        core::hint::black_box(&mut masks);
+        for ((coefficient, x), mask) in coefficients.iter_mut().zip(f).zip(masks) {
+            *coefficient = Elem::new((x + (mask & Q)) as u16);
+        }
+    }
+}
+
 /// The Number Theoretic Transform (NTT) is a variant of the Discrete Fourier Transform (DFT)
 /// defined over a finite field that turns costly polynomial multiplications into simple
 /// coefficient-wise multiplications modulo a fixed prime.
@@ -646,6 +674,30 @@ mod test {
             }
         }
         (NttPolynomial::new(a), consumed)
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, reason = "the value is below 256")]
+    #[allow(clippy::integer_division_remainder_used, reason = "test inputs")]
+    fn byte_decode_12_of_every_value() {
+        use module_lattice::{Encode, EncodedPolynomial};
+
+        for offset in 0..4096u16 {
+            let values: [u16; 256] = core::array::from_fn(|i| (offset + 17 * i as u16) % 4096);
+            let mut encoded = EncodedPolynomial::<array::typenum::U12>::default();
+            for (bytes, pair) in encoded.chunks_exact_mut(3).zip(values.chunks_exact(2)) {
+                let packed = u32::from(pair[0]) | (u32::from(pair[1]) << 12);
+                bytes.copy_from_slice(&packed.to_le_bytes()[..3]);
+            }
+
+            let mut decoded = NttPolynomial::default();
+            super::byte_decode_12(&encoded, &mut decoded);
+            for (coefficient, value) in decoded.0.iter().zip(values) {
+                assert_eq!(coefficient.0, value % BaseField::Q);
+            }
+            let generic: NttPolynomial = Encode::<array::typenum::U12>::decode(&encoded);
+            assert_eq!(decoded, generic);
+        }
     }
 
     #[test]
