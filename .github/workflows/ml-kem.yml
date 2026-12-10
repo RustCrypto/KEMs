@@ -60,9 +60,13 @@ jobs:
 
   test:
     needs: set-msrv
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          # - macos-latest
         rust:
           - ${{needs.set-msrv.outputs.msrv}}
           - stable
