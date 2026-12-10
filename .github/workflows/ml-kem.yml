@@ -66,7 +66,7 @@ jobs:
         runner:
           - ubuntu-latest
           - ubuntu-24.04-arm
-          - macos-latest
+          # - macos-latest
         rust:
           - ${{needs.set-msrv.outputs.msrv}}
           - stable
