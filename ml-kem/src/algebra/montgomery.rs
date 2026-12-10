@@ -9,6 +9,12 @@ use module_lattice::{
 
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
 
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+))]
+mod avx2;
+
 // TODO: remove `target_feature = "sse2"` after the compiler is improved, see:
 // https://github.com/rust-lang/rust/issues/160301
 #[cfg(all(
@@ -91,11 +97,31 @@ fn barrett_reduce(a: i16) -> i16 {
 
 /// Algorithm 9: `NTT`.
 pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ))]
+    if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        return unsafe { avx2::ntt(input) };
+    }
+
     NttPolynomial::new(montgomery::ntt(input, &ZETAS))
 }
 
 /// Algorithm 10: `NTT^-1`.
 pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ))]
+    if avx2_cpuid::get() {
+        #[allow(unsafe_code)]
+        // SAFETY: AVX2 support was detected above.
+        return unsafe { avx2::ntt_inverse(input) };
+    }
+
     montgomery::ntt_inverse(input, &ZETAS)
 }
 
@@ -284,6 +310,24 @@ mod tests {
     }
 
     /// Exercise both versions on AVX2 hosts, including every supported vector length.
+    #[test]
+    #[allow(clippy::cast_sign_loss, reason = "q is positive")]
+    fn ntt_matches_the_kernel() {
+        use super::super::test::pseudo_random_poly;
+
+        let extremes = [
+            Array::from_fn(|_| Elem::new(0)),
+            Array::from_fn(|_| Elem::new(Q as u16 - 1)),
+        ];
+        for input in extremes.into_iter().chain((0..64).map(pseudo_random_poly)) {
+            assert_eq!(
+                ntt(&input),
+                NttPolynomial::new(montgomery::ntt(&input, &ZETAS))
+            );
+            assert_eq!(ntt_inverse(&input), montgomery::ntt_inverse(&input, &ZETAS));
+        }
+    }
+
     #[test]
     fn dispatch_matches_portable() {
         use super::super::test::pseudo_random_poly;
