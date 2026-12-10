@@ -4,8 +4,18 @@ use super::{BaseField, Elem, GAMMA, NttPolynomial, NttVector};
 use array::{Array, ArraySize, typenum::U256};
 use module_lattice::{
     Field,
-    montgomery::{self, Lane, MontgomeryField, Params, Zetas},
+    montgomery::{self, Lane, MontgomeryField, Params},
 };
+
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
+use module_lattice::montgomery::Zetas;
 
 pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
 
@@ -14,6 +24,13 @@ pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
     target_feature = "sse2"
 ))]
 mod avx2;
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+mod neon;
 
 // TODO: remove `target_feature = "sse2"` after the compiler is improved, see:
 // https://github.com/rust-lang/rust/issues/160301
@@ -38,6 +55,14 @@ const Q: i16 = BaseField::MONTGOMERY.q();
 const R2: i16 = BaseField::MONTGOMERY.r2();
 
 /// FIPS 203 `zeta = 17`.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))
+))]
 const ZETAS: Zetas<i16, 128> = Zetas::<i16, 128>::new(BaseField::MONTGOMERY, 17);
 
 /// Maps `[0, q)` to `[-(q-1)/2, (q-1)/2]`.
@@ -107,6 +132,18 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
         return unsafe { avx2::ntt(input) };
     }
 
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    return neon::ntt(input);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
     NttPolynomial::new(montgomery::ntt(input, &ZETAS))
 }
 
@@ -122,6 +159,18 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
         return unsafe { avx2::ntt_inverse(input) };
     }
 
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    ))]
+    return neon::ntt_inverse(input);
+
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )))]
     montgomery::ntt_inverse(input, &ZETAS)
 }
 
