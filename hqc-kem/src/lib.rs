@@ -96,7 +96,7 @@ pub mod hqc128 {
     /// Public key size in bytes.
     pub const PUBLIC_KEY_SIZE: usize = 2241;
     /// Secret key size in bytes.
-    pub const SECRET_KEY_SIZE: usize = 2321;
+    pub const SECRET_KEY_SIZE: usize = 32;
     /// Ciphertext size in bytes.
     pub const CIPHERTEXT_SIZE: usize = 4433;
     /// Shared secret size in bytes.
@@ -133,7 +133,7 @@ pub mod hqc192 {
     /// Public key size in bytes.
     pub const PUBLIC_KEY_SIZE: usize = 4514;
     /// Secret key size in bytes.
-    pub const SECRET_KEY_SIZE: usize = 4602;
+    pub const SECRET_KEY_SIZE: usize = 32;
     /// Ciphertext size in bytes.
     pub const CIPHERTEXT_SIZE: usize = 8978;
     /// Shared secret size in bytes.
@@ -170,7 +170,7 @@ pub mod hqc256 {
     /// Public key size in bytes.
     pub const PUBLIC_KEY_SIZE: usize = 7237;
     /// Secret key size in bytes.
-    pub const SECRET_KEY_SIZE: usize = 7333;
+    pub const SECRET_KEY_SIZE: usize = 32;
     /// Ciphertext size in bytes.
     pub const CIPHERTEXT_SIZE: usize = 14421;
     /// Shared secret size in bytes.

@@ -1,6 +1,8 @@
 //! Generic HQC-KEM types parameterized by security level.
 
 use crate::error::Error;
+#[cfg(any(feature = "kgen", feature = "dcap"))]
+use crate::params::SEED_BYTES;
 use crate::params::{Buffer, HqcParams, SS_BYTES};
 use core::marker::PhantomData;
 use subtle::ConstantTimeEq;
@@ -36,6 +38,7 @@ macro_rules! from_bytes {
         }
 
         basic_bytes!($name, $bytes, $err);
+        as_ref_bytes!($name);
     };
 }
 
@@ -73,7 +76,11 @@ macro_rules! basic_bytes {
                 result
             }
         }
+    };
+}
 
+macro_rules! as_ref_bytes {
+    ($name:ident) => {
         impl<P: HqcParams> AsRef<[u8]> for $name<P> {
             fn as_ref(&self) -> &[u8] {
                 self.bytes.as_ref()
@@ -142,18 +149,33 @@ impl<P: HqcParams> EncapsulationKey<P> {
     }
 }
 
-#[cfg(any(feature = "kem", feature = "pkcs8"))]
+#[cfg(any(feature = "kgen", feature = "dcap"))]
 impl<P: HqcParams> DecapsulationKey<P> {
-    pub(crate) fn from_slice(bytes: &[u8]) -> Self {
-        debug_assert_eq!(bytes.len(), P::SK_BYTES);
-        let mut buf = P::SkBuf::zeroed();
-        buf.as_mut().copy_from_slice(bytes);
-        let ek = EncapsulationKey::from_slice(&bytes[..P::PK_BYTES]);
-        Self {
-            bytes: buf,
-            ek,
+    /// Assemble the key pair produced by key generation.
+    ///
+    /// `pk` must be the encapsulation key generated from the seed `sk`:
+    /// decapsulation uses the cached key instead of regenerating it.
+    pub(crate) fn from_keygen(pk: P::PkBuf, sk: P::SkBuf) -> (EncapsulationKey<P>, Self) {
+        let dk = Self {
+            bytes: sk,
+            ek: EncapsulationKey {
+                bytes: pk.clone(),
+                _marker: PhantomData,
+            },
             _marker: PhantomData,
-        }
+        };
+        let ek = EncapsulationKey {
+            bytes: pk,
+            _marker: PhantomData,
+        };
+        (ek, dk)
+    }
+
+    /// Regenerate the key pair from the 32-byte seed, so the cached
+    /// encapsulation key always matches the seed.
+    pub(crate) fn from_seed(seed: &[u8; SEED_BYTES]) -> Self {
+        let (pk, sk) = crate::kem::keygen_deterministic::<P>(seed);
+        Self::from_keygen(pk, sk).1
     }
 }
 
@@ -172,27 +194,24 @@ impl<P: HqcParams> DecapsulationKey<P> {
     }
 }
 
+/// Parse a 32-byte seed and regenerate the key pair from it.
+#[cfg(any(feature = "kgen", feature = "dcap"))]
 impl<P: HqcParams> TryFrom<&[u8]> for DecapsulationKey<P> {
     type Error = Error;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        if bytes.len() != P::SK_BYTES {
-            return Err(Error::InvalidSecretKeySize {
+        let seed: &[u8; SEED_BYTES] =
+            bytes.try_into().map_err(|_| Error::InvalidSecretKeySize {
                 expected: P::SK_BYTES,
                 got: bytes.len(),
-            });
-        }
-        let mut buf = P::SkBuf::zeroed();
-        buf.as_mut().copy_from_slice(bytes);
-        Ok(Self {
-            bytes: buf,
-            ek: EncapsulationKey::try_from(&bytes[..P::PK_BYTES])?,
-            _marker: PhantomData,
-        })
+            })?;
+        Ok(Self::from_seed(seed))
     }
 }
 
+#[cfg(any(feature = "kgen", feature = "dcap"))]
 basic_bytes!(DecapsulationKey, P::SK_BYTES, InvalidSecretKeySize);
+as_ref_bytes!(DecapsulationKey);
 
 // ---------------------------------------------------------------------------
 // Debug
@@ -313,21 +332,7 @@ impl<P: HqcParams> HqcKem<P> {
         rng: &mut impl rand::CryptoRng,
     ) -> (EncapsulationKey<P>, DecapsulationKey<P>) {
         let (pk, sk) = crate::kem::keygen::<P>(rng);
-        let ek = EncapsulationKey {
-            bytes: pk.clone(),
-            _marker: PhantomData,
-        };
-        (
-            EncapsulationKey {
-                bytes: pk,
-                _marker: PhantomData,
-            },
-            DecapsulationKey {
-                bytes: sk,
-                ek,
-                _marker: PhantomData,
-            },
-        )
+        DecapsulationKey::from_keygen(pk, sk)
     }
 
     /// Generate an HQC key pair deterministically from a 32-byte seed.
@@ -338,21 +343,7 @@ impl<P: HqcParams> HqcKem<P> {
         seed: &[u8; 32],
     ) -> (EncapsulationKey<P>, DecapsulationKey<P>) {
         let (pk, sk) = crate::kem::keygen_deterministic::<P>(seed);
-        let ek = EncapsulationKey {
-            bytes: pk.clone(),
-            _marker: PhantomData,
-        };
-        (
-            EncapsulationKey {
-                bytes: pk,
-                _marker: PhantomData,
-            },
-            DecapsulationKey {
-                bytes: sk,
-                ek,
-                _marker: PhantomData,
-            },
-        )
+        DecapsulationKey::from_keygen(pk, sk)
     }
 }
 
@@ -410,7 +401,11 @@ impl<P: HqcParams> EncapsulationKey<P> {
 impl<P: HqcParams> DecapsulationKey<P> {
     /// Decapsulate: recover shared secret from ciphertext.
     pub fn decapsulate(&self, ct: &Ciphertext<P>) -> SharedSecret<P> {
-        let ss = crate::kem::decaps::<P>(self.bytes.as_ref(), ct.bytes.as_ref());
+        let ss = crate::kem::decaps::<P>(
+            self.bytes.as_ref(),
+            self.ek.bytes.as_ref(),
+            ct.bytes.as_ref(),
+        );
         SharedSecret {
             bytes: ss,
             _marker: PhantomData,
@@ -459,26 +454,18 @@ mod serde_impl {
 
     ser_impl!(DecapsulationKey);
 
+    #[cfg(any(feature = "kgen", feature = "dcap"))]
     impl<'de, P: HqcParams> serde::Deserialize<'de> for DecapsulationKey<P> {
         fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            let mut buf = P::SkBuf::zeroed();
-            let written = serdect::slice::deserialize_hex_or_bin(buf.as_mut(), d)?;
+            let mut seed = [0u8; SEED_BYTES];
+            let written = serdect::slice::deserialize_hex_or_bin(&mut seed, d)?;
             if written.len() != P::SK_BYTES {
+                seed.zeroize();
                 return Err(serde::de::Error::invalid_length(P::SK_BYTES, &"exact size"));
             }
-            let mut ek_buf = P::PkBuf::zeroed();
-            ek_buf
-                .as_mut()
-                .copy_from_slice(&buf.as_ref()[..P::PK_BYTES]);
-            let ek = EncapsulationKey {
-                bytes: ek_buf,
-                _marker: PhantomData,
-            };
-            Ok(Self {
-                bytes: buf,
-                ek,
-                _marker: PhantomData,
-            })
+            let dk = Self::from_seed(&seed);
+            seed.zeroize();
+            Ok(dk)
         }
     }
 
