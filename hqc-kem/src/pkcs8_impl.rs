@@ -214,7 +214,7 @@ where
 // Tests
 // ---------------------------------------------------------------------------
 
-#[cfg(all(test, feature = "alloc"))]
+#[cfg(all(test, feature = "alloc", feature = "ecap", feature = "dcap"))]
 mod tests {
     use super::*;
     use ::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
