@@ -1,13 +1,10 @@
-use crate::{
-    B32,
-    crypto::{PRF, PrfOutput, XOF},
-    param::CbdSamplingSize,
-};
+use crate::{B32, crypto::PrfOutput, param::CbdSamplingSize};
 use array::{Array, ArraySize, typenum::U1};
-use module_lattice::{Field, MultiplyNtt, Truncate};
+use module_lattice::{Field, MultiplyNtt};
 use sha3::digest::XofReader;
 
 mod montgomery;
+mod parallel;
 
 pub(crate) use montgomery::{
     PreparedNtt, matrix_multiply, matrix_transpose_multiply, multiply_accumulate, prepare,
@@ -81,13 +78,7 @@ fn rej_uniform(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
 }
 
 pub(crate) fn matrix_sample_ntt<K: ArraySize>(rho: &B32, transpose: bool) -> NttMatrix<K> {
-    NttMatrix::new(Array::from_fn(|i| {
-        NttVector::new(Array::from_fn(|j| {
-            let (i, j) = if transpose { (j, i) } else { (i, j) };
-            let mut xof = XOF(rho, Truncate::truncate(j), Truncate::truncate(i));
-            sample_ntt(&mut xof)
-        }))
-    }))
+    parallel::matrix_sample_ntt(rho, transpose)
 }
 
 /// Algorithm 8: `SamplePolyCBD_eta(B)`
@@ -129,12 +120,7 @@ where
     Eta: CbdSamplingSize,
     K: ArraySize,
 {
-    Vector::new(Array::from_fn(|i| {
-        let i: u8 = Truncate::truncate(i);
-        let N = start_n + i;
-        let prf_output = PRF::<Eta>(sigma, N);
-        sample_poly_cbd::<Eta>(&prf_output)
-    }))
+    parallel::sample_poly_vec_cbd::<Eta, K>(sigma, start_n)
 }
 
 /// Algorithm 6: `ByteDecode_12` on the 384 bytes of one polynomial, written to `out`.
@@ -305,8 +291,9 @@ const GAMMA: [Elem; 128] = {
 mod test {
     use super::{
         Array, B32, BaseField, Elem, Field, Int, Ntt, NttInverse, NttMatrix, NttPolynomial,
-        NttVector, PRF, Polynomial, U1, XOF,
+        NttVector, Polynomial, U1,
     };
+    use crate::crypto::{PRF, XOF};
     use array::{
         ArraySize, Flatten,
         typenum::{U2, U3, U8, U256},
