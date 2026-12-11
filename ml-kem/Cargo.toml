@@ -6,7 +6,7 @@ Pure Rust implementation of the Module-Lattice-Based Key-Encapsulation Mechanism
 """
 version = "0.3.7"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.89"
 license = "Apache-2.0 OR MIT"
 readme = "README.md"
 homepage = "https://github.com/RustCrypto/KEMs/tree/master/ml-kem"
@@ -29,7 +29,7 @@ zeroize = ["module-lattice/zeroize", "dep:zeroize"]
 array = { version = "0.4.8", package = "hybrid-array", features = ["ctutils", "extra-sizes"] }
 module-lattice = { version = "0.2.6", path = "../module-lattice", features = ["ctutils"] }
 kem = "0.3"
-keccak = { version = "0.2.2", features = ["parallel"] }
+keccak = { version = "0.2.3", features = ["parallel"] }
 rand_core = "0.10"
 sha3 = { version = "0.12", default-features = false }
 shake = { version = "0.1", default-features = false }
