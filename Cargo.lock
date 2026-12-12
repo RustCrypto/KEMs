@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "module-lattice"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "ctutils",
  "getrandom",
