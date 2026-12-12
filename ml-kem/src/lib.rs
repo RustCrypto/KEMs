@@ -47,7 +47,7 @@
 /// Section 4.3. The Number-Theoretic Transform
 mod algebra;
 
-/// Section 4.1. Crytographic Functions
+/// Section 4.1. Cryptographic Functions
 mod crypto;
 
 /// Section 4.2.1. Conversion and Compression Algorithms, Compression and decompression

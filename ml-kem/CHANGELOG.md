@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.8 (2026-12-12)
+### Changed
+- Use AVX2 for forward and inverse NTTs and NTT-domain products when detected at
+  runtime on x86 and x86-64 targets with SSE2 ([#450], [#459], [#466]).
+- Use NEON for forward and inverse NTTs on little-endian AArch64 ([#465]).
+- Reduce branching during public matrix sampling and use parallel Keccak states
+  to sample the matrix and noise vectors ([#452], [#464]).
+- Speed up key import by decoding 12-bit coefficients directly. CI checks a 16 KiB
+  stack budget for ML-KEM-1024 key import without `alloc` on Cortex-M0 and RV32I
+  ([#461], [#462]).
+- Raise the MSRV to Rust 1.89 for `keccak` v0.2.3 ([#464]).
+
+### Fixed
+- Preserve all 12 bits of compressed ciphertext coefficients in custom parameter
+  sets by using the fixed-width encodings in `module-lattice` v0.2.7. Key decoding
+  still reduces coefficients modulo 3329 ([#458]).
+
+[#450]: https://github.com/RustCrypto/KEMs/pull/450
+[#452]: https://github.com/RustCrypto/KEMs/pull/452
+[#458]: https://github.com/RustCrypto/KEMs/pull/458
+[#459]: https://github.com/RustCrypto/KEMs/pull/459
+[#461]: https://github.com/RustCrypto/KEMs/pull/461
+[#462]: https://github.com/RustCrypto/KEMs/pull/462
+[#464]: https://github.com/RustCrypto/KEMs/pull/464
+[#465]: https://github.com/RustCrypto/KEMs/pull/465
+[#466]: https://github.com/RustCrypto/KEMs/pull/466
+
 ## 0.3.7 (2026-12-08)
 ### Security
 - Use fixed-iteration multiplication for secret coefficients on plain RV32I. The
