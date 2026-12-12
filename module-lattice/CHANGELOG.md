@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.7 (2026-12-12)
+### Added
+- Add `FixedWidthInt`, `FixedWidthPolynomial`, and `FixedWidthVector` for coefficients
+  modulo `2^D`. The new `encode_fixed_width` and `decode_fixed_width` functions pack
+  and unpack these coefficients without reducing them modulo the field prime ([#458]).
+
+[#458]: https://github.com/RustCrypto/KEMs/pull/458
+
 ## 0.2.6 (2026-12-08)
 ### Security
 - Use fixed-iteration multiplication for Montgomery arithmetic on plain RV32I.
