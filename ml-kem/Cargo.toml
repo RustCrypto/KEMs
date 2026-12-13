@@ -23,7 +23,7 @@ getrandom = ["kem/getrandom"]
 hazmat = []
 pem = ["pkcs8/pem"]
 pkcs8 = ["dep:const-oid", "dep:pkcs8"]
-zeroize = ["module-lattice/zeroize", "dep:zeroize"]
+zeroize = ["module-lattice/zeroize", "dep:zeroize", "sha3/zeroize", "shake/zeroize"]
 
 [dependencies]
 array = { version = "0.4.8", package = "hybrid-array", features = ["ctutils", "extra-sizes"] }
