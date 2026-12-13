@@ -15,7 +15,7 @@ exclude = ["src/test-vectors.json"]
 [features]
 default = []
 getrandom = ["kem/getrandom"]
-zeroize = ["dep:zeroize", "ml-kem/zeroize", "x25519-dalek/zeroize"]
+zeroize = ["dep:zeroize", "ml-kem/zeroize", "sha3/zeroize", "shake/zeroize", "x25519-dalek/zeroize"]
 hazmat = []
 
 [dependencies]
