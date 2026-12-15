@@ -49,6 +49,7 @@ mod algebra;
 
 /// Section 4.1. Cryptographic Functions
 mod crypto;
+mod sampling;
 
 /// Section 4.2.1. Conversion and Compression Algorithms, Compression and decompression
 mod compress;
@@ -69,6 +70,7 @@ mod param;
 pub mod pkcs8;
 
 pub use array::{self, ArraySize};
+pub use crypto::{Fips202, HashSuite, XofReader};
 pub use decapsulation_key::DecapsulationKey;
 #[allow(deprecated)]
 pub use decapsulation_key::ExpandedKeyEncoding;

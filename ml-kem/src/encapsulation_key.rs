@@ -1,6 +1,5 @@
 use crate::{
-    B32, SharedKey,
-    crypto::{G, H},
+    B32, HashSuite, SharedKey,
     kem::{InvalidKey, Kem, Key, KeyExport, KeySizeUser, TryKeyInit},
     param::{EncapsulationKeySize, KemParams},
     pke::EncryptionKey,
@@ -43,7 +42,7 @@ where
     #[cfg_attr(not(feature = "hazmat"), doc(hidden))]
     #[must_use]
     pub fn encapsulate_deterministic(&self, m: &B32) -> (Ciphertext<P>, SharedKey) {
-        let (K, r) = G(&[m, &self.h]);
+        let (K, r) = P::hash_suite().g(&[m, &self.h]);
         let c = self.ek_pke.encrypt(m, &r);
         (c, K)
     }
@@ -51,7 +50,7 @@ where
     /// Convert from an `EncryptionKey`.
     #[inline]
     pub(crate) fn from_encryption_key(ek_pke: EncryptionKey<P>) -> Self {
-        let h = H(ek_pke.to_bytes());
+        let h = P::hash_suite().h(&ek_pke.to_bytes());
         Self {
             ek_pke: MaybeBox::new(ek_pke),
             h,

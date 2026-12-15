@@ -66,6 +66,13 @@ pub trait ParameterSet: Default + Clone + Debug + PartialEq {
 
     /// The bit width of encoded integers in the `v` polynomial in a ciphertext
     type Dv: EncodingSize;
+
+    /// Selects the hash functions for this parameter set. Defaults to [`crate::Fips202`].
+    /// Each call must return a suite that produces the same outputs for the same inputs.
+    #[must_use]
+    fn hash_suite() -> impl crate::HashSuite {
+        crate::Fips202
+    }
 }
 
 pub(crate) type EncodedUSize<P> =
