@@ -51,7 +51,7 @@ pub struct HqcParameters {
     pub vec_n1n2_size_64: usize,
     /// Public key size in bytes: SEED_BYTES + n_bytes.
     pub pk_bytes: usize,
-    /// Secret key size in bytes: pk_bytes + SEED_BYTES + k + SEED_BYTES.
+    /// Secret key size in bytes: SEED_BYTES (the KEM seed).
     pub sk_bytes: usize,
     /// Ciphertext size in bytes: n_bytes + n1n2_bytes + SALT_BYTES.
     pub ct_bytes: usize,
@@ -65,21 +65,21 @@ pub struct HqcParameters {
 
 /// RS generator polynomial for HQC-128 (degree 30, delta=15).
 static RS_POLY_128: [u8; 31] = [
-    89, 69, 153, 116, 176, 117, 111, 75, 73, 233, 242, 233, 65, 210, 21, 139, 103, 173, 67, 118,
-    105, 210, 174, 110, 74, 69, 228, 82, 255, 181, 1,
+    74, 81, 224, 114, 221, 115, 110, 88, 91, 151, 139, 151, 84, 184, 21, 242, 97, 199, 87, 113,
+    104, 184, 197, 111, 89, 81, 156, 71, 128, 217, 1,
 ];
 
 /// RS generator polynomial for HQC-192 (degree 32, delta=16).
 static RS_POLY_192: [u8; 33] = [
-    45, 216, 239, 24, 253, 104, 27, 40, 107, 50, 163, 210, 227, 134, 224, 158, 119, 13, 158, 1,
-    238, 164, 82, 43, 15, 232, 246, 142, 50, 189, 29, 232, 1,
+    56, 180, 145, 30, 131, 105, 28, 60, 107, 33, 206, 184, 155, 249, 153, 231, 112, 11, 231, 1,
+    144, 201, 71, 62, 8, 150, 142, 246, 33, 214, 26, 150, 1,
 ];
 
 /// RS generator polynomial for HQC-256 (degree 58, delta=29).
 static RS_POLY_256: [u8; 59] = [
-    49, 167, 49, 39, 200, 121, 124, 91, 240, 63, 148, 71, 150, 123, 87, 101, 32, 215, 159, 71, 201,
-    115, 97, 210, 186, 183, 141, 217, 123, 12, 31, 243, 180, 219, 152, 239, 99, 141, 4, 246, 191,
-    144, 8, 232, 47, 27, 141, 178, 130, 64, 124, 47, 39, 188, 216, 48, 199, 187, 1,
+    35, 203, 35, 52, 165, 121, 125, 73, 136, 42, 235, 82, 232, 122, 67, 98, 51, 188, 230, 82, 164,
+    117, 103, 184, 209, 218, 244, 181, 122, 10, 25, 138, 216, 182, 225, 145, 100, 244, 5, 142, 213,
+    238, 15, 150, 59, 28, 244, 222, 252, 85, 125, 59, 52, 215, 180, 34, 173, 208, 1,
 ];
 
 /// HQC-128 parameters.
@@ -90,16 +90,16 @@ pub(crate) const HQC_128: HqcParameters = HqcParameters {
     n1n2: 17664,
     k: 16,
     delta: 15,
-    w: 66,
-    w_e: 75,
-    w_r: 75,
+    w: 67,
+    w_e: 76,
+    w_r: 76,
     fft: 4,
     n_bytes: 2209,
     n1n2_bytes: 2208,
     vec_n_size_64: 277,
     vec_n1n2_size_64: 276,
     pk_bytes: 2241,
-    sk_bytes: 2321,
+    sk_bytes: 32,
     ct_bytes: 4433,
     red_mask: 0x1f,
     barrett_recip: 243079, // floor(2^32 / 17669)
@@ -114,7 +114,7 @@ pub(crate) const HQC_192: HqcParameters = HqcParameters {
     n1n2: 35840,
     k: 24,
     delta: 16,
-    w: 100,
+    w: 101,
     w_e: 114,
     w_r: 114,
     fft: 5,
@@ -123,7 +123,7 @@ pub(crate) const HQC_192: HqcParameters = HqcParameters {
     vec_n_size_64: 561,
     vec_n1n2_size_64: 560,
     pk_bytes: 4514,
-    sk_bytes: 4602,
+    sk_bytes: 32,
     ct_bytes: 8978,
     red_mask: 0x7ff,
     barrett_recip: 119800, // floor(2^32 / 35851)
@@ -138,16 +138,16 @@ pub(crate) const HQC_256: HqcParameters = HqcParameters {
     n1n2: 57600,
     k: 32,
     delta: 29,
-    w: 131,
-    w_e: 149,
-    w_r: 149,
+    w: 132,
+    w_e: 150,
+    w_r: 150,
     fft: 5,
     n_bytes: 7205,
     n1n2_bytes: 7200,
     vec_n_size_64: 901,
     vec_n1n2_size_64: 900,
     pk_bytes: 7237,
-    sk_bytes: 7333,
+    sk_bytes: 32,
     ct_bytes: 14421,
     red_mask: (1u64 << 37) - 1,
     barrett_recip: 74517, // floor(2^32 / 57637)
@@ -161,7 +161,7 @@ pub(crate) const MAX_N1: usize = 90;
 pub(crate) const MAX_DELTA: usize = 29;
 /// Maximum fixed-vector Hamming weight across all levels (w_e/w_r of HQC-256).
 #[cfg(any(feature = "kgen", feature = "ecap", feature = "dcap"))]
-pub(crate) const MAX_W: usize = 149;
+pub(crate) const MAX_W: usize = 150;
 
 /// Fixed-size buffer abstraction over `[T; N]` arrays.
 ///
@@ -243,7 +243,7 @@ impl sealed::Sealed for Hqc128Params {}
 impl HqcParams for Hqc128Params {
     const NAME: &'static str = "hqc128";
     const PK_BYTES: usize = 2241;
-    const SK_BYTES: usize = 2321;
+    const SK_BYTES: usize = 32;
     const CT_BYTES: usize = 4433;
     type VecN = [u64; 277];
     type VecN1N2 = [u64; 276];
@@ -251,7 +251,7 @@ impl HqcParams for Hqc128Params {
     type NBytesBuf = [u8; 2209];
     type KBuf = [u8; 16];
     type PkBuf = [u8; 2241];
-    type SkBuf = [u8; 2321];
+    type SkBuf = [u8; 32];
     type CtBuf = [u8; 4433];
     type CPkeBuf = [u8; 4417];
     fn params() -> &'static HqcParameters {
@@ -268,7 +268,7 @@ impl sealed::Sealed for Hqc192Params {}
 impl HqcParams for Hqc192Params {
     const NAME: &'static str = "hqc192";
     const PK_BYTES: usize = 4514;
-    const SK_BYTES: usize = 4602;
+    const SK_BYTES: usize = 32;
     const CT_BYTES: usize = 8978;
     type VecN = [u64; 561];
     type VecN1N2 = [u64; 560];
@@ -276,7 +276,7 @@ impl HqcParams for Hqc192Params {
     type NBytesBuf = [u8; 4482];
     type KBuf = [u8; 24];
     type PkBuf = [u8; 4514];
-    type SkBuf = [u8; 4602];
+    type SkBuf = [u8; 32];
     type CtBuf = [u8; 8978];
     type CPkeBuf = [u8; 8962];
     fn params() -> &'static HqcParameters {
@@ -293,7 +293,7 @@ impl sealed::Sealed for Hqc256Params {}
 impl HqcParams for Hqc256Params {
     const NAME: &'static str = "hqc256";
     const PK_BYTES: usize = 7237;
-    const SK_BYTES: usize = 7333;
+    const SK_BYTES: usize = 32;
     const CT_BYTES: usize = 14421;
     type VecN = [u64; 901];
     type VecN1N2 = [u64; 900];
@@ -301,7 +301,7 @@ impl HqcParams for Hqc256Params {
     type NBytesBuf = [u8; 7205];
     type KBuf = [u8; 32];
     type PkBuf = [u8; 7237];
-    type SkBuf = [u8; 7333];
+    type SkBuf = [u8; 32];
     type CtBuf = [u8; 14421];
     type CPkeBuf = [u8; 14405];
     fn params() -> &'static HqcParameters {

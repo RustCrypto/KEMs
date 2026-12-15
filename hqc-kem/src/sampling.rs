@@ -1,4 +1,4 @@
-/// Fixed-weight vector sampling (official reference @ commit 161cd4f).
+/// Fixed-weight vector sampling (official reference at tag v5.1.0).
 ///
 /// - `sample_fixed_wt_mod`: modular mapping, used in encrypt (r2, e, r1).
 /// - `sample_fixed_wt_rej`: rejection sampling, used in keygen (y, x) and
@@ -221,9 +221,9 @@ fn set_support(v: &mut [u64], pos: &[u32]) {
 ///
 /// Each 24-bit candidate is wasted (rejected, or a position already taken)
 /// with probability at most `q = (2^24 mod n)/2^24 + (w-1)/n`, which is
-/// 0.0042, 0.0048 and 0.0025 for HQC-1/3/5. With 40 spare candidates, more
+/// 0.0043, 0.0049 and 0.0026 for HQC-1/3/5. With 40 spare candidates, more
 /// than 40 wasted among `count * w + 40` happens with probability below
-/// 2^-162 for every level and `count` in {1, 2} (binomial tail), and only
+/// 2^-161 for every level and `count` in {1, 2} (binomial tail), and only
 /// then does the sampler leave its constant-time path.
 const REJ_MARGIN: usize = 40;
 
@@ -252,7 +252,7 @@ pub(crate) fn sample_fixed_wt_rej(
 /// a valid, previously unseen position into the current vector.
 ///
 /// If the batch runs out before the vectors are full, resume the variable-time
-/// rejection loop. This happens with probability below 2^-162 for uniform
+/// rejection loop. This happens with probability below 2^-161 for uniform
 /// draws and the production parameters. Reading ahead leaves the XOF past the
 /// entire batch. Callers consume no more bytes after the last vector.
 fn sample_fixed_wt_rej_many(
@@ -276,7 +276,7 @@ fn sample_fixed_wt_rej_many(
     let (cur, mut count, mut iters) = rejection_pass(outs, weight, p, rand_bytes);
     rand_bytes.zeroize();
 
-    // Probability below 2^-162: finish with the reference loop.
+    // Probability below 2^-161: finish with the reference loop.
     if cur < outs.len() {
         for v in outs[cur..].iter_mut() {
             rej_continue(xof, v, weight, p, &mut count, &mut iters);

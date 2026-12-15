@@ -1,27 +1,59 @@
 //! Known Answer Tests for HQC-KEM.
 //!
-//! Tests use the KAT PRNG (SHAKE256 with domain byte 0x00) to generate
-//! deterministic randomness matching the official reference implementation
-//! at commit 161cd4f (2026-02-10). All 100 vectors per level are verified.
+//! The vectors are `kats/ref/hqc-*/PQCkemKAT_32.rsp` from the HQC v5.1.0
+//! reference implementation. They draw randomness from the NIST AES-256
+//! CTR DRBG (`lib/nist-rng`), seeded with each vector's 48-byte seed. All
+//! 100 vectors per level are verified.
 #![cfg(all(feature = "kgen", feature = "ecap", feature = "dcap"))]
 
+use aes::Aes256Enc;
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use hqc_kem::{hqc128, hqc192, hqc256};
 
-/// KAT PRNG: wraps the internal SHAKE256-based PRNG.
-/// Implements rand TryRng + TryCryptoRng (rand 0.10) for use with the API.
+/// NIST AES-256 CTR DRBG without derivation function or prediction
+/// resistance, as in `randombytes_init(seed, NULL, 256)` and `randombytes`.
 struct KatRng {
-    reader: shake::Shake256Reader,
+    key: [u8; 32],
+    v: [u8; 16],
 }
 
 impl KatRng {
     fn new(seed: &[u8]) -> Self {
-        use shake::{ExtendableOutput, Update};
-        let mut hasher = shake::Shake256::default();
-        hasher.update(seed);
-        hasher.update(&[0x00]); // KAT PRNG domain byte
-        Self {
-            reader: hasher.finalize_xof(),
+        let seed: &[u8; 48] = seed.try_into().expect("48-byte DRBG seed");
+        let mut rng = Self {
+            key: [0; 32],
+            v: [0; 16],
+        };
+        rng.update(Some(seed));
+        rng
+    }
+
+    /// Increment V as a 128-bit big-endian counter and encrypt it.
+    fn next_block(&mut self, cipher: &Aes256Enc) -> [u8; 16] {
+        for byte in self.v.iter_mut().rev() {
+            *byte = byte.wrapping_add(1);
+            if *byte != 0 {
+                break;
+            }
         }
+        let mut block = self.v.into();
+        cipher.encrypt_block(&mut block);
+        block.into()
+    }
+
+    fn update(&mut self, provided_data: Option<&[u8; 48]>) {
+        let cipher = Aes256Enc::new(&self.key.into());
+        let mut temp = [0u8; 48];
+        for chunk in temp.chunks_exact_mut(16) {
+            chunk.copy_from_slice(&self.next_block(&cipher));
+        }
+        if let Some(data) = provided_data {
+            for (t, d) in temp.iter_mut().zip(data) {
+                *t ^= d;
+            }
+        }
+        self.key.copy_from_slice(&temp[..32]);
+        self.v.copy_from_slice(&temp[32..]);
     }
 }
 
@@ -40,9 +72,14 @@ impl rand::TryRng for KatRng {
         Ok(u64::from_le_bytes(buf))
     }
 
+    /// One `randombytes` call: generate, then update with no input.
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-        use shake::XofReader;
-        self.reader.read(dest);
+        let cipher = Aes256Enc::new(&self.key.into());
+        for chunk in dest.chunks_mut(16) {
+            let block = self.next_block(&cipher);
+            chunk.copy_from_slice(&block[..chunk.len()]);
+        }
+        self.update(None);
         Ok(())
     }
 }
@@ -184,9 +221,9 @@ fn test_hqc256_kat() {
 
 #[test]
 fn test_hqc128_roundtrip() {
-    let mut rng = KatRng::new(b"hqc128-roundtrip-keygen");
+    let mut rng = KatRng::new(&[0x01; 48]);
     let (ek, dk) = hqc128::generate_key(&mut rng);
-    let mut rng = KatRng::new(b"hqc128-roundtrip-encaps");
+    let mut rng = KatRng::new(&[0x11; 48]);
     let (ct, ss1) = ek.encapsulate(&mut rng);
     let ss2 = dk.decapsulate(&ct);
     assert_eq!(ss1, ss2, "HQC-128 roundtrip failed");
@@ -194,9 +231,9 @@ fn test_hqc128_roundtrip() {
 
 #[test]
 fn test_hqc192_roundtrip() {
-    let mut rng = KatRng::new(b"hqc192-roundtrip-keygen");
+    let mut rng = KatRng::new(&[0x02; 48]);
     let (ek, dk) = hqc192::generate_key(&mut rng);
-    let mut rng = KatRng::new(b"hqc192-roundtrip-encaps");
+    let mut rng = KatRng::new(&[0x12; 48]);
     let (ct, ss1) = ek.encapsulate(&mut rng);
     let ss2 = dk.decapsulate(&ct);
     assert_eq!(ss1, ss2, "HQC-192 roundtrip failed");
@@ -204,9 +241,9 @@ fn test_hqc192_roundtrip() {
 
 #[test]
 fn test_hqc256_roundtrip() {
-    let mut rng = KatRng::new(b"hqc256-roundtrip-keygen");
+    let mut rng = KatRng::new(&[0x03; 48]);
     let (ek, dk) = hqc256::generate_key(&mut rng);
-    let mut rng = KatRng::new(b"hqc256-roundtrip-encaps");
+    let mut rng = KatRng::new(&[0x13; 48]);
     let (ct, ss1) = ek.encapsulate(&mut rng);
     let ss2 = dk.decapsulate(&ct);
     assert_eq!(ss1, ss2, "HQC-256 roundtrip failed");
