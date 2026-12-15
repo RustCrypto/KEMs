@@ -48,6 +48,8 @@ The following features are provided by this crate:
 * `pkcs8` — Enables PKCS#8 encoding/decoding traits for encapsulation and decapsulation key types
 * `alloc` — Enables allocating PKCS#8 encoding functions
 * `pem` — Enables PEM encoding/decoding support for PKCS#8 keys
+* `encapsulation-components` — Exposes public key coefficients and secret encryption samples for
+  proof generation. Requires `alloc` and `zeroize`.
 * `hazmat` — Enables `EncapsulationKey::encapsulate_deterministic`. Useful for testing purposes. Do NOT enable unless you know what you are doing.
 
 The **default** feature is `alloc`. It stores key data on the heap and caches the

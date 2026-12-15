@@ -1,3 +1,6 @@
+#[cfg(feature = "encapsulation-components")]
+mod components;
+
 use crate::algebra::{
     Ntt, NttInverse, NttMatrix, NttVector, Polynomial, Vector, matrix_multiply,
     matrix_transpose_multiply, multiply_accumulate, ntt_vector_add, poly_add, poly_sub, prepare,
