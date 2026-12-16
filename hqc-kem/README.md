@@ -94,7 +94,7 @@ With the `serde` feature enabled, all types implement `Serialize` and `Deseriali
 
 ```toml
 [dependencies]
-hqc-kem = { version = "0.1", features = ["serde"] }
+hqc-kem = { version = "0.1.0-rc.3", features = ["serde"] }
 ```
 
 ```rust,ignore
