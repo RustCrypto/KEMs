@@ -54,7 +54,7 @@ openssl = ["openssl-aes", "openssl-shake"]
 openssl-aes = ["dep:openssl-sys"]
 openssl-shake = ["dep:openssl-sys"]
 serde = ["std", "dep:hex", "dep:serde", "dep:serdect"]
-std = ["thiserror/std"]
+std = []
 
 [dependencies]
 aes = { version = "0.9", optional = true }
@@ -68,7 +68,6 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 serdect = { version = "0.4", optional = true }
 sha3 = "0.12"
 shake = "0.1"
-thiserror = { version = "2.0", default-features = false }
 zeroize = "1"
 
 [dev-dependencies]
