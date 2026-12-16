@@ -47,6 +47,8 @@ equal to the security parameter.
 - Decapsulation unpacks the ciphertext, recovers `mu'`, recomputes the
   ciphertext, compares both matrix components in constant time, and selects
   between `k'` and the fallback secret `s` without a secret-dependent branch.
+  Only the derived shared secret is returned. The decoded message and the
+  re-encryption result stay internal.
 - CDF sampling scans the complete table for every coefficient without a
   secret-dependent branch.
 - Dynamic API boundaries reject keys and ciphertexts tagged for another
@@ -70,8 +72,9 @@ shared secret, and decapsulated shared secret. The test harness also requires
 exactly 100 records in every vector file, preventing silently truncated vector
 sets from passing.
 
-Additional tests cover parameter sizes, modified-ciphertext implicit
-rejection, deterministic fallback output, and serialization.
+For all twelve parameter sets, tests modify each ciphertext matrix separately
+and check that both dynamic decapsulation methods return `SHAKE(ct || s)`.
+Additional tests cover parameter sizes, input validation, and serialization.
 
 ## Review limitations
 
