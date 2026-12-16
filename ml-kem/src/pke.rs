@@ -195,6 +195,16 @@ where
         P::concat_ct(c1, c2)
     }
 
+    /// The public vector `t_hat` of this encryption key.
+    pub(crate) fn t_hat(&self) -> &NttVector<P::K> {
+        &self.t_hat
+    }
+
+    /// The public seed `rho` from which `A_hat` is expanded.
+    pub(crate) fn rho(&self) -> &B32 {
+        &self.rho
+    }
+
     /// Represent this encryption key as a byte array `(t_hat || rho)`
     pub(crate) fn to_bytes(&self) -> EncodedEncryptionKey<P> {
         let t_hat = P::encode_u12(&self.t_hat);
@@ -349,11 +359,11 @@ mod test {
         let randomness = B32::from([3; 32]);
         let (_, ek) = DecryptionKey::<P>::generate(&d);
 
-        let A_hat: NttMatrix<P::K> = matrix_sample_ntt(&ek.rho, false);
+        let A_hat: NttMatrix<P::K> = matrix_sample_ntt(ek.rho(), false);
         let r_hat = prepare(&sample_r_hat::<P>(&randomness));
         let c1 = encrypt_c1::<P>(&A_hat, &r_hat, &randomness);
         let e2 = sample_e2::<P>(&randomness);
-        let c2 = encrypt_c2::<P>(&ek.t_hat, &r_hat, &e2, &message);
+        let c2 = encrypt_c2::<P>(ek.t_hat(), &r_hat, &e2, &message);
 
         assert_eq!(P::concat_ct(c1, c2), ek.encrypt(&message, &randomness));
     }
