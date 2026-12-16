@@ -227,7 +227,9 @@ unsafe fn mult_neon(h: &mut [i16], f: &[i16], g: &[i8], params: &SntrupParameter
         let fg_pad_len = p + g_pad_len;
         let fg_len = p * 2 - 1;
 
-        let mut g_pad = vec![0i8; g_pad_len];
+        // `vld1_s8` below loads 8 bytes per 4-coefficient step, so keep 4 zero
+        // bytes past the last block for the final load to stay in bounds.
+        let mut g_pad = vec![0i8; g_pad_len + 4];
         g_pad[..p].copy_from_slice(&g[..p]);
         let mut fg = vec![0i32; fg_pad_len];
 
