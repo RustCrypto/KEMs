@@ -1,80 +1,137 @@
-//! Tests for the `FrodoKEM` and FrodoKEM-640 schemes
-use rstest::*;
-use std::path::PathBuf;
+//! Official known-answer tests for the dynamic and typed `FrodoKEM` APIs.
+
+use kem::{Decapsulate, Encapsulate, Kem, KeyExport};
 
 mod rng;
 mod rsp_reader;
 
-use rng::*;
-use rsp_reader::*;
+use rng::AesCtrDrbg;
+use rsp_reader::RspReader;
 
-#[rstest]
-#[case::aes640("./tests/frodoKAT/PQCkemKAT_19888.rsp")]
-#[case::shake640("./tests/frodoKAT/PQCkemKAT_19888_shake.rsp")]
-#[case::aes976("./tests/frodoKAT/PQCkemKAT_31296.rsp")]
-#[case::shake976("./tests/frodoKAT/PQCkemKAT_31296_shake.rsp")]
-#[case::aes1344("./tests/frodoKAT/PQCkemKAT_43088.rsp")]
-#[case::shake1344("./tests/frodoKAT/PQCkemKAT_43088_shake.rsp")]
-#[case::ephemeral_aes640("./tests/efrodoKAT/PQCkemKAT_19888.rsp")]
-#[case::ephemeral_shake640("./tests/efrodoKAT/PQCkemKAT_19888_shake.rsp")]
-#[case::ephemeral_aes976("./tests/efrodoKAT/PQCkemKAT_31296.rsp")]
-#[case::ephemeral_shake976("./tests/efrodoKAT/PQCkemKAT_31296_shake.rsp")]
-#[case::ephemeral_aes1344("./tests/efrodoKAT/PQCkemKAT_43088.rsp")]
-#[case::ephemeral_shake1344("./tests/efrodoKAT/PQCkemKAT_43088_shake.rsp")]
-fn test_vector(#[case] path: &str) {
-    let path = PathBuf::from(path);
+fn check_vectors<K: Kem<DecapsulationKey: Decapsulate>>(path: &str) {
     let rsp_reader = RspReader::new(path);
     let mut rng = AesCtrDrbg::default();
     let mut count = 0;
 
     for rsp_data in rsp_reader {
         count += 1;
-        println!("{} Test {}", rsp_data.scheme, rsp_data.count + 1);
+
+        // Exercise the public kem traits on the first vector from each
+        // parameter set. Reseed below to replay the same randomness through
+        // the dynamic API for all 100 vectors.
+        if count == 1 {
+            rng.reseed(&rsp_data.seed);
+            let (dk, ek) = K::generate_keypair_from_rng(&mut rng);
+            assert_eq!(ek.to_bytes().as_slice(), rsp_data.pk.as_ref());
+            let (ct, ss) = ek.encapsulate_with_rng(&mut rng);
+            assert_eq!(ct.as_slice(), rsp_data.ct.as_ref());
+            assert_eq!(ss.as_slice(), rsp_data.ss.as_ref());
+            assert_eq!(dk.decapsulate(&ct), ss);
+        }
+
         rng.reseed(&rsp_data.seed);
         let (pk, sk) = rsp_data.scheme.generate_keypair(&mut rng);
         assert_eq!(pk, rsp_data.pk);
         assert_eq!(sk, rsp_data.sk);
 
-        let (ct, ess) = rsp_data.scheme.encapsulate_with_rng(&pk, &mut rng).unwrap();
+        let (ct, ess) = rsp_data
+            .scheme
+            .encapsulate_with_rng(&pk, &mut rng)
+            .expect("generated key must support encapsulation");
         assert_eq!(ct, rsp_data.ct);
         assert_eq!(ess, rsp_data.ss);
 
-        let dss = rsp_data.scheme.decapsulate(&sk, &ct).unwrap();
+        let dss = rsp_data
+            .scheme
+            .decapsulate(&sk, &ct)
+            .expect("generated key and ciphertext must have matching parameters");
         assert_eq!(dss, rsp_data.ss);
     }
 
     assert_eq!(count, 100, "official KAT file must contain all 100 cases");
 }
 
-/// Run all tests serially
-#[ignore]
-#[test]
-fn test_vectors() {
-    use std::fs::read_dir;
-
-    let kat_dir = read_dir("./tests/efrodoKAT").unwrap();
-    let mut rng = AesCtrDrbg::default();
-
-    for path in kat_dir {
-        let path = path.unwrap();
-        if path.path().extension().unwrap() != "rsp" {
-            continue;
-        }
-        let rsp_reader = RspReader::new(path.path());
-
-        for rsp_data in rsp_reader {
-            println!("{} Test {}", rsp_data.scheme, rsp_data.count + 1);
-            rng.reseed(&rsp_data.seed);
-            let (pk, sk) = rsp_data.scheme.generate_keypair(&mut rng);
-            assert_eq!(pk, rsp_data.pk);
-            assert_eq!(sk, rsp_data.sk);
-
-            let (ct, ess) = rsp_data.scheme.encapsulate_with_rng(&pk, &mut rng).unwrap();
-            assert_eq!(ct, rsp_data.ct);
-            assert_eq!(ess, rsp_data.ss);
-
-            let dss = rsp_data.scheme.decapsulate(&sk, &ct).unwrap();
-            assert_eq!(dss, rsp_data.ss);
-        }
+mod test_vector {
+    macro_rules! vector {
+        ($name:ident, $feature:literal, $algorithm:ident, $file:literal) => {
+            #[cfg(feature = $feature)]
+            #[test]
+            fn $name() {
+                super::check_vectors::<frodo_kem::kem::$algorithm>(concat!("tests/", $file));
+            }
+        };
     }
+
+    vector!(
+        aes640,
+        "frodo640aes",
+        FrodoKem640Aes,
+        "frodoKAT/PQCkemKAT_19888.rsp"
+    );
+    vector!(
+        aes976,
+        "frodo976aes",
+        FrodoKem976Aes,
+        "frodoKAT/PQCkemKAT_31296.rsp"
+    );
+    vector!(
+        aes1344,
+        "frodo1344aes",
+        FrodoKem1344Aes,
+        "frodoKAT/PQCkemKAT_43088.rsp"
+    );
+    vector!(
+        shake640,
+        "frodo640shake",
+        FrodoKem640Shake,
+        "frodoKAT/PQCkemKAT_19888_shake.rsp"
+    );
+    vector!(
+        shake976,
+        "frodo976shake",
+        FrodoKem976Shake,
+        "frodoKAT/PQCkemKAT_31296_shake.rsp"
+    );
+    vector!(
+        shake1344,
+        "frodo1344shake",
+        FrodoKem1344Shake,
+        "frodoKAT/PQCkemKAT_43088_shake.rsp"
+    );
+    vector!(
+        ephemeral_aes640,
+        "efrodo640aes",
+        EphemeralFrodoKem640Aes,
+        "efrodoKAT/PQCkemKAT_19888.rsp"
+    );
+    vector!(
+        ephemeral_aes976,
+        "efrodo976aes",
+        EphemeralFrodoKem976Aes,
+        "efrodoKAT/PQCkemKAT_31296.rsp"
+    );
+    vector!(
+        ephemeral_aes1344,
+        "efrodo1344aes",
+        EphemeralFrodoKem1344Aes,
+        "efrodoKAT/PQCkemKAT_43088.rsp"
+    );
+    vector!(
+        ephemeral_shake640,
+        "efrodo640shake",
+        EphemeralFrodoKem640Shake,
+        "efrodoKAT/PQCkemKAT_19888_shake.rsp"
+    );
+    vector!(
+        ephemeral_shake976,
+        "efrodo976shake",
+        EphemeralFrodoKem976Shake,
+        "efrodoKAT/PQCkemKAT_31296_shake.rsp"
+    );
+    vector!(
+        ephemeral_shake1344,
+        "efrodo1344shake",
+        EphemeralFrodoKem1344Shake,
+        "efrodoKAT/PQCkemKAT_43088_shake.rsp"
+    );
 }

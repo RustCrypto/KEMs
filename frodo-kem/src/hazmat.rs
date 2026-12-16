@@ -107,7 +107,7 @@ pub type EphemeralFrodoKem1344Shake = EphemeralFrodoKem<
     FrodoCdfSample<EphemeralFrodo1344>,
 >;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "efrodo640shake"))]
 mod tests {
     use super::*;
 

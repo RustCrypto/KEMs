@@ -47,7 +47,7 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - run: cargo build --no-default-features --features=frodo
       - run: cargo build --no-default-features --features=efrodo
-      - run: cargo check --no-default-features --features=frodo640shake,std
+      - run: cargo check --tests --no-default-features --features=frodo640shake,std
       - run: cargo build --no-default-features || [ $? -eq 101 ]
       - run: cargo build --all-features
 
