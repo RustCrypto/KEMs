@@ -58,7 +58,7 @@ To use only a subset of the KEM API, disable defaults and pick the features you 
 ```toml
 [dependencies]
 # Decapsulation only (e.g. a receiver that never generates keys or encapsulates)
-sntrup-kem = { version = "0.1", default-features = false, features = ["dcap"] }
+sntrup-kem = { version = "0.1.0-rc.1", default-features = false, features = ["dcap"] }
 ```
 
 ## Usage
@@ -143,7 +143,7 @@ assert_eq!(dk1, dk2);
 Enable the `serde` feature:
 
 ```toml
-sntrup-kem = { version = "0.1", features = ["serde"] }
+sntrup-kem = { version = "0.1.0-rc.1", features = ["serde"] }
 ```
 
 Keys and ciphertexts serialize to hex in human-readable formats (JSON) and raw bytes in binary formats (postcard, bincode):
@@ -205,7 +205,7 @@ To compile for `wasm32-unknown-unknown`, enable the `js` feature so that `getran
 
 ```toml
 [dependencies]
-sntrup-kem = { version = "0.1", features = ["js"] }
+sntrup-kem = { version = "0.1.0-rc.1", features = ["js"] }
 ```
 
 Install the target and build:
