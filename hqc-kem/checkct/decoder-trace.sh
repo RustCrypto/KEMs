@@ -12,7 +12,9 @@ if [[ ! -x "$binary" ]]; then
     exit 1
 fi
 
-for key in 0 1 2; do
+# The decoder flags one Reed-Solomon position with key 15 and none with keys 0, 1 and 2.
+comparison_keys=(1 2 15)
+for key in 0 "${comparison_keys[@]}"; do
     HQC_CHECKCT_KEY="$key" valgrind --quiet --tool=callgrind \
         --collect-atstart=no --toggle-collect=hqc_kem::code::code_decode \
         --dump-instr=yes --dump-line=no --compress-pos=no --compress-strings=no \
@@ -38,7 +40,7 @@ for key in 0 1 2; do
 done
 
 status=0
-for key in 1 2; do
+for key in "${comparison_keys[@]}"; do
     diff -u --label "KAT key 0" --label "KAT key $key" "$tmp/key-0" "$tmp/key-$key" |
         sed -n '1,40p' || status=1
 done
