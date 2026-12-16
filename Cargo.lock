@@ -484,7 +484,6 @@ dependencies = [
  "serdect",
  "sha3",
  "shake",
- "thiserror",
  "toml",
  "zeroize",
 ]

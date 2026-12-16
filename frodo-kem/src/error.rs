@@ -1,32 +1,48 @@
-use thiserror::Error;
+use core::fmt;
 
-/// The errors that can occur for `FrodoKEM`
-#[derive(Error, Copy, Clone, Debug)]
+/// Errors returned by `FrodoKEM` operations.
+#[derive(Clone, Copy, Debug)]
 pub enum Error {
-    /// The secret key length is invalid
-    #[error("Invalid secret key length: {0}")]
+    /// The secret key length is invalid.
     InvalidSecretKeyLength(usize),
-    /// The public key length is invalid
-    #[error("Invalid public key length: {0}")]
+
+    /// The public key length is invalid.
     InvalidPublicKeyLength(usize),
-    /// The ciphertext length is invalid
-    #[error("Invalid ciphertext length: {0}")]
+
+    /// The ciphertext length is invalid.
     InvalidCiphertextLength(usize),
-    /// The shared secret length is invalid
-    #[error("Invalid shared secret length: {0}")]
+
+    /// The shared secret length is invalid.
     InvalidSharedSecretLength(usize),
-    /// The message length is invalid
-    #[error("Invalid message length: {0}")]
+
+    /// The message length is invalid.
     InvalidMessageLength(usize),
-    /// The salt length is invalid
-    #[error("Invalid salt length: {0}")]
+
+    /// The salt length is invalid.
     InvalidSaltLength(usize),
-    /// A key or ciphertext belongs to a different algorithm
-    #[error("Algorithm mismatch")]
+
+    /// A key or ciphertext belongs to a different algorithm.
     AlgorithmMismatch,
-    /// Parsing string to algorithm
-    #[error("Unsupported algorithm")]
+
+    /// The algorithm name or identifier is unsupported.
     UnsupportedAlgorithm,
+}
+
+impl core::error::Error for Error {}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSecretKeyLength(n) => write!(f, "Invalid secret key length: {n}"),
+            Self::InvalidPublicKeyLength(n) => write!(f, "Invalid public key length: {n}"),
+            Self::InvalidCiphertextLength(n) => write!(f, "Invalid ciphertext length: {n}"),
+            Self::InvalidSharedSecretLength(n) => write!(f, "Invalid shared secret length: {n}"),
+            Self::InvalidMessageLength(n) => write!(f, "Invalid message length: {n}"),
+            Self::InvalidSaltLength(n) => write!(f, "Invalid salt length: {n}"),
+            Self::AlgorithmMismatch => f.write_str("Algorithm mismatch"),
+            Self::UnsupportedAlgorithm => f.write_str("Unsupported algorithm"),
+        }
+    }
 }
 
 /// The result type for `FrodoKEM`
