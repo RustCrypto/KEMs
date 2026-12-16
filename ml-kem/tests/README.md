@@ -16,3 +16,18 @@ The actual tests to be performed are described in the [ACVP documentation].
 [encapDecap]: https://github.com/usnistgov/ACVP-Server/tree/master/gen-val/json-files/ML-KEM-encapDecap-FIPS203
 [65370b8]: https://github.com/usnistgov/ACVP-Server/commit/65370b861b96efd30dfe0daae607bde26a78a5c8
 [ACVP documentation]: https://github.com/usnistgov/ACVP/tree/2f786fac5b516733b58889d61a8473113ed62ee3/src/ml-kem/sections
+
+Incremental encapsulation vectors
+---------------------------------
+
+`incremental.json` holds known-answer vectors for the `incremental` module. They were produced
+with the incremental API of [libcrux], which Signal's [SparsePostQuantumRatchet] uses, at
+`libcrux-ml-kem` 0.0.13 (commit [7642478]). For each test, `seed` is the 64-byte key generation
+seed, `m` the 32 bytes of encapsulation randomness, `header` and `keyVector` are libcrux's `pk1`
+and `pk2`, `c1` and `c2` the two ciphertext parts, and `k` the shared key. The generator also
+checked that libcrux's standard `encapsulate` returns `c1 || c2` and `k` for the same key and
+randomness. Version 0.0.10 produces the same vectors.
+
+[libcrux]: https://github.com/cryspen/libcrux
+[7642478]: https://github.com/cryspen/libcrux/commit/7642478
+[SparsePostQuantumRatchet]: https://github.com/signalapp/SparsePostQuantumRatchet/blob/main/src/incremental_mlkem768.rs
