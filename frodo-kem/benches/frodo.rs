@@ -113,7 +113,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         .unwrap();
     group.bench_function("Decapsulate 640Aes", |b| {
         b.iter(|| {
-            let (_ss, _mu) = Algorithm::FrodoKem640Aes.decapsulate(&sk, &ct).unwrap();
+            let _ss = Algorithm::FrodoKem640Aes.decapsulate(&sk, &ct).unwrap();
         });
     });
 
@@ -123,7 +123,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         .unwrap();
     group.bench_function("Decapsulate 976Aes", |b| {
         b.iter(|| {
-            let (_ss, _mu) = Algorithm::FrodoKem976Aes.decapsulate(&sk, &ct).unwrap();
+            let _ss = Algorithm::FrodoKem976Aes.decapsulate(&sk, &ct).unwrap();
         });
     });
 
@@ -133,7 +133,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         .unwrap();
     group.bench_function("Decapsulate 1344Aes", |b| {
         b.iter(|| {
-            let (_ss, _mu) = Algorithm::FrodoKem1344Aes.decapsulate(&sk, &ct).unwrap();
+            let _ss = Algorithm::FrodoKem1344Aes.decapsulate(&sk, &ct).unwrap();
         });
     });
 
@@ -143,7 +143,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         .unwrap();
     group.bench_function("Decapsulate 640Shake", |b| {
         b.iter(|| {
-            let (_ss, _mu) = Algorithm::FrodoKem640Shake.decapsulate(&sk, &ct).unwrap();
+            let _ss = Algorithm::FrodoKem640Shake.decapsulate(&sk, &ct).unwrap();
         });
     });
 
@@ -153,7 +153,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         .unwrap();
     group.bench_function("Decapsulate 976Shake", |b| {
         b.iter(|| {
-            let (_ss, _mu) = Algorithm::FrodoKem976Shake.decapsulate(&sk, &ct).unwrap();
+            let _ss = Algorithm::FrodoKem976Shake.decapsulate(&sk, &ct).unwrap();
         });
     });
 
@@ -163,7 +163,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         .unwrap();
     group.bench_function("Decapsulate 1344Shake", |b| {
         b.iter(|| {
-            let (_ss, _mu) = Algorithm::FrodoKem1344Shake.decapsulate(&sk, &ct).unwrap();
+            let _ss = Algorithm::FrodoKem1344Shake.decapsulate(&sk, &ct).unwrap();
         });
     });
 }

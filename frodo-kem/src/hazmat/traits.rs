@@ -4,7 +4,7 @@ use crate::hazmat::{
     Ciphertext, CiphertextRef, DecryptionKey, DecryptionKeyRef, EncryptionKey, EncryptionKeyRef,
     SharedSecret,
 };
-use alloc::{string::String, vec::Vec};
+use alloc::string::String;
 use ctutils::{Choice, CtEq, CtSelect};
 use rand_core::CryptoRng;
 use sha3::digest::{ExtendableOutput, ExtendableOutputReset, Update};
@@ -306,10 +306,11 @@ pub trait Kem: Params + Expanded + Sample {
         (ct, ss)
     }
 
-    /// Decapsulate the ciphertext into a shared secret.
+    /// Decapsulate the ciphertext using implicit rejection.
     ///
     /// Implements `Frodo.Decaps` from Clause 14 of
     /// [ISO/IEC 18033-2:2006/Amd 2:2026](https://www.iso.org/standard/86890.html).
+    /// The decoded message and the result of the re-encryption check stay internal.
     fn decapsulate<
         'a,
         'b,
@@ -319,39 +320,7 @@ pub trait Kem: Params + Expanded + Sample {
         &self,
         secret_key: S,
         ciphertext: C,
-    ) -> (SharedSecret<Self>, Vec<u8>) {
-        self.decapsulate_inner(secret_key, ciphertext, true)
-    }
-
-    /// Decapsulate a ciphertext when only the shared secret is needed.
-    ///
-    /// This avoids allocating and copying the recovered message.
-    fn decapsulate_shared_secret<
-        'a,
-        'b,
-        S: Into<DecryptionKeyRef<'a, Self>>,
-        C: Into<CiphertextRef<'b, Self>>,
-    >(
-        &self,
-        secret_key: S,
-        ciphertext: C,
     ) -> SharedSecret<Self> {
-        self.decapsulate_inner(secret_key, ciphertext, false).0
-    }
-
-    /// Internal decapsulation implementation with optional message recovery.
-    #[doc(hidden)]
-    fn decapsulate_inner<
-        'a,
-        'b,
-        S: Into<DecryptionKeyRef<'a, Self>>,
-        C: Into<CiphertextRef<'b, Self>>,
-    >(
-        &self,
-        secret_key: S,
-        ciphertext: C,
-        recover_message: bool,
-    ) -> (SharedSecret<Self>, Vec<u8>) {
         let secret_key = secret_key.into();
         let ciphertext = ciphertext.into();
 
@@ -437,15 +406,14 @@ pub trait Kem: Params + Expanded + Sample {
         );
         self.add(&matrix_w, &mut matrix_cc);
 
-        shake.update(ciphertext.0);
-        // If (Bp == BBp & C == CC) then ss = F(ct || k'), else ss = F(ct || s)
-        // Needs to avoid branching on secret data as per:
-        //     Qian Guo, Thomas Johansson, Alexander Nilsson. A key-recovery timing attack on post-quantum
-        //     primitives using the Fujisaki-Okamoto transformation and its application on FrodoKEM. In CRYPTO 2020.
+        // Both re-encrypted matrices must match. Evaluate both comparisons
+        // unconditionally to keep the result private (Guo, Johansson, and
+        // Nilsson, CRYPTO 2020, https://doi.org/10.1007/978-3-030-56880-1_13).
         let choice = matrix_bp.ct_eq(&matrix_bpp) & matrix_c.ct_eq(&matrix_cc);
 
+        // Select the candidate k' on a match and the fallback secret s
+        // otherwise. Returning an error here would reveal the comparison.
         let mut fin_k = vec![0u8; Self::SHARED_SECRET_LENGTH];
-        // Take k if choice == 0, otherwise take s
         self.ct_select(
             choice,
             &g2_out[Self::BYTES_SEED_SE..],
@@ -453,14 +421,12 @@ pub trait Kem: Params + Expanded + Sample {
             &mut fin_k,
         );
 
+        // Bind either choice to the received ciphertext. Only the resulting
+        // shared secret leaves decapsulation (draft-longa-cfrg-frodokem-04, Section 7.3).
+        shake.update(ciphertext.0);
         shake.update(&fin_k);
         shake.finalize_xof_into(&mut ss.0);
         fin_k.zeroize();
-        let mu_prime = if recover_message {
-            g2_in[Self::BYTES_PK_HASH..Self::BYTES_PK_HASH + Self::BYTES_MU].to_vec()
-        } else {
-            Vec::new()
-        };
 
         matrix_s.zeroize();
         matrix_w.zeroize();
@@ -468,7 +434,7 @@ pub trait Kem: Params + Expanded + Sample {
         g2_out.zeroize();
         g2_in[Self::BYTES_PK_HASH..Self::BYTES_PK_HASH + Self::BYTES_MU].zeroize();
 
-        (ss, mu_prime)
+        ss
     }
 
     /// Get the algorithm name
@@ -812,7 +778,7 @@ pub trait Kem: Params + Expanded + Sample {
         }
     }
 
-    /// Constant time select for a u16 array
+    /// Select bytes from `a` when `choice` is true and from `b` otherwise.
     fn ct_select(&self, choice: Choice, a: &[u8], b: &[u8], out: &mut [u8]) {
         for i in 0..a.len() {
             out[i] = b[i].ct_select(&a[i], choice);

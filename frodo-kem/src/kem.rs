@@ -142,7 +142,7 @@ where
 {
     fn decapsulate(&self, ct: &Ciphertext<K>) -> SharedKey<K> {
         let ct = hazmat::CiphertextRef::from_validated_slice(ct);
-        let shared_key = K::default().decapsulate_shared_secret(&self.key, ct);
+        let shared_key = K::default().decapsulate(&self.key, ct);
         array_from_slice(shared_key.as_ref())
     }
 }

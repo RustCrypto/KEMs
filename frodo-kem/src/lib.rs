@@ -19,9 +19,9 @@
 
 //! ## Usage
 //!
-//! The standard safe method for `FrodoKEM` is to use [`Algorithm`],
-//! `encapsulate` a randomly generated value,
-//! and `decapsulate` it on the other side.
+//! Use [`Algorithm::encapsulate_with_rng`] to establish a fresh shared secret.
+//! Send the ciphertext to the recipient, who derives the same secret with
+//! [`DecryptionKey::decapsulate`]. Use authenticated encryption for application data.
 //!
 //! ```
 //! use frodo_kem::Algorithm;
@@ -31,13 +31,14 @@
 //! let alg = Algorithm::FrodoKem640Shake;
 //! let (ek, dk) = alg.generate_keypair(&mut rng);
 //! let (ct, enc_ss) = alg.encapsulate_with_rng(&ek, &mut rng).unwrap();
-//! let (dec_ss, msg) = alg.decapsulate(&dk, &ct).unwrap();
+//! let dec_ss = dk.decapsulate(&ct).unwrap();
 //!
 //! assert_eq!(enc_ss, dec_ss);
 //! ```
-//! If the `message` is known, it can be passed to the `encapsulate`.
-//! `encapsulate` will error if the `message` is not the correct size. This method also requires
-//! a `salt` for non-ephemeral algorithms, and the `salt` is considered public information.
+//!
+//! Decapsulation uses implicit rejection. For a correctly sized ciphertext
+//! that fails the re-encryption check, it returns a fallback shared secret.
+//! An `Ok` result does not authenticate the ciphertext.
 //!
 //! Ephemeral variants are meant to be used one-time only and thus do not require a `salt`.
 //!
@@ -48,30 +49,15 @@
 //!
 //! ```
 //! use frodo_kem::Algorithm;
-//! use getrandom::{SysRng, rand_core::{Rng, UnwrapErr}};
+//! use getrandom::{SysRng, rand_core::UnwrapErr};
 //!
 //! let mut rng = UnwrapErr(SysRng);
-//! let alg = Algorithm::FrodoKem1344Shake;
-//! let params = alg.params();
-//! let (ek, dk) = alg.generate_keypair(&mut rng);
-//! // Key is known, generate
-//! let aes_256_key = vec![3u8; params.message_length];
-//! let mut salt = vec![0u8; params.salt_length];
-//! rng.fill_bytes(&mut salt);
-//! let (ct, enc_ss) = alg.encapsulate(&ek, &aes_256_key, &salt).unwrap();
-//! let (dec_ss, dec_msg) = alg.decapsulate(&dk, &ct).unwrap();
-//!
-//! assert_eq!(enc_ss, dec_ss);
-//! assert_eq!(&aes_256_key[..], dec_msg.as_slice());
-//!
-//! // Ephemeral method: use a dedicated ephemeral keypair and no salt.
 //! let alg = Algorithm::EphemeralFrodoKem1344Shake;
 //! let (ek, dk) = alg.generate_keypair(&mut rng);
-//! let (ct, enc_ss) = alg.encapsulate(&ek, &aes_256_key, []).unwrap();
-//! let (dec_ss, dec_msg) = alg.decapsulate(&dk, &ct).unwrap();
+//! let (ct, enc_ss) = ek.encapsulate_with_rng(&mut rng).unwrap();
+//! let dec_ss = alg.decapsulate(&dk, &ct).unwrap();
 //!
 //! assert_eq!(enc_ss, dec_ss);
-//! assert_eq!(&aes_256_key[..], dec_msg.as_slice());
 //! ```
 //!
 //! ## Features
@@ -361,11 +347,10 @@ impl EncryptionKey {
         self.algorithm.encapsulate_with_rng(self, rng)
     }
 
-    /// Encapsulate with given message to generate a [`SharedSecret`] and a [`Ciphertext`].
+    /// Deterministically encapsulate using caller-supplied randomness.
     ///
-    /// NOTE: The message must be of the correct length for the algorithm.
-    /// Also, this method is deterministic, meaning that using the same message
-    /// will yield the same [`SharedSecret`] and [`Ciphertext`]
+    /// See [`Algorithm::encapsulate`] for the input requirements. Prefer
+    /// [`Self::encapsulate_with_rng`] to generate fresh randomness.
     pub fn encapsulate<B: AsRef<[u8]>, S: AsRef<[u8]>>(
         &self,
         message: B,
@@ -432,12 +417,13 @@ impl DecryptionKey {
         algorithm.decryption_key_from_bytes(value.as_ref())
     }
 
-    /// Decapsulate the [`Ciphertext`] to return the [`SharedSecret`] and
-    /// message generated during encapsulation.
-    pub fn decapsulate<B: AsRef<[u8]>>(
-        &self,
-        ciphertext: &Ciphertext,
-    ) -> FrodoResult<(SharedSecret, Vec<u8>)> {
+    /// Derive a [`SharedSecret`] using [`Algorithm::decapsulate`].
+    ///
+    /// An `Ok` result includes the implicit rejection case.
+    ///
+    /// # Errors
+    /// Returns an error for a parameter set mismatch or an incorrect key or ciphertext length.
+    pub fn decapsulate(&self, ciphertext: &Ciphertext) -> FrodoResult<SharedSecret> {
         self.algorithm.decapsulate(self, ciphertext)
     }
 }
@@ -1431,11 +1417,11 @@ impl Algorithm {
         )
     }
 
-    /// Encapsulate with given message to generate a [`SharedSecret`] and a [`Ciphertext`].
+    /// Deterministically derive a [`Ciphertext`] and [`SharedSecret`].
     ///
-    /// NOTE: The message and salt must be of the correct length for the algorithm.
-    /// Also, this method is deterministic, meaning that using the same message and salt
-    /// will yield the same [`SharedSecret`] and [`Ciphertext`]
+    /// The message is secret encapsulation randomness. Decapsulation never
+    /// returns it. Generate a fresh, uniform message and an independent public
+    /// salt of the lengths given by [`Self::params`]. Prefer [`Self::encapsulate_with_rng`].
     pub fn encapsulate<B: AsRef<[u8]>, S: AsRef<[u8]>>(
         &self,
         public_key: &EncryptionKey,
@@ -1601,13 +1587,18 @@ impl Algorithm {
         ))
     }
 
-    /// Decapsulate the [`Ciphertext`] to return the [`SharedSecret`] and
-    /// message generated during encapsulation.
+    /// Derive a [`SharedSecret`] using implicit rejection.
+    ///
+    /// If re-encryption fails, the result is still `Ok` and contains a
+    /// fallback secret derived from the ciphertext and the secret key.
+    ///
+    /// # Errors
+    /// Returns an error for a parameter set mismatch or an incorrect key or ciphertext length.
     pub fn decapsulate(
         &self,
         secret_key: &DecryptionKey,
         ciphertext: &Ciphertext,
-    ) -> FrodoResult<(SharedSecret, Vec<u8>)> {
+    ) -> FrodoResult<SharedSecret> {
         match self {
             #[cfg(feature = "frodo640aes")]
             Self::FrodoKem640Aes => {
@@ -1664,20 +1655,17 @@ impl Algorithm {
         &self,
         secret_key: &DecryptionKey,
         ciphertext: &Ciphertext,
-    ) -> FrodoResult<(SharedSecret, Vec<u8>)> {
+    ) -> FrodoResult<SharedSecret> {
         if secret_key.algorithm != *self || ciphertext.algorithm != *self {
             return Err(Error::AlgorithmMismatch);
         }
         let sk = DecryptionKeyRef::from_slice(secret_key.value.as_slice())?;
         let ct = CiphertextRef::from_slice(ciphertext.value.as_slice())?;
-        let (ss, mu) = K::default().decapsulate(sk, ct);
-        Ok((
-            SharedSecret {
-                algorithm: *self,
-                value: ss.into_vec(),
-            },
-            mu,
-        ))
+        let ss = K::default().decapsulate(sk, ct);
+        Ok(SharedSecret {
+            algorithm: *self,
+            value: ss.into_vec(),
+        })
     }
 }
 
@@ -1707,7 +1695,7 @@ pub struct AlgorithmParams {
     pub claimed_nist_level: usize,
     /// The byte length of the shared secret
     pub shared_secret_length: usize,
-    /// The byte length of an encrypted message
+    /// Length in bytes of the secret randomness used by [`Algorithm::encapsulate`].
     pub message_length: usize,
     /// The byte length of the salt
     pub salt_length: usize,
@@ -1750,7 +1738,7 @@ mod tests {
     }
 
     #[test]
-    fn conformance_boundaries_and_implicit_rejection() {
+    fn conformance_boundaries() {
         let algorithm = Algorithm::FrodoKem640Shake;
         let other = Algorithm::EphemeralFrodoKem640Shake;
         let mut rng = chacha20::ChaCha8Rng::from_seed([7; 32]);
@@ -1772,29 +1760,19 @@ mod tests {
                 .is_err()
         );
 
-        let (ciphertext, shared_secret) = algorithm
-            .encapsulate_with_rng(&encryption_key, &mut rng)
-            .unwrap();
-        let mut modified_ciphertext = ciphertext.clone();
-        modified_ciphertext.value[0] ^= 1;
-        let rejected_secret = algorithm
-            .decapsulate(&decryption_key, &modified_ciphertext)
-            .unwrap()
-            .0;
-        let repeated_secret = algorithm
-            .decapsulate(&decryption_key, &modified_ciphertext)
-            .unwrap()
-            .0;
-        assert_ne!(rejected_secret, shared_secret);
-        assert_eq!(rejected_secret, repeated_secret);
-
         let wrong_ciphertext =
             Ciphertext::from_bytes(other, vec![0; other.params().ciphertext_length]).unwrap();
-        assert!(
-            algorithm
-                .decapsulate(&decryption_key, &wrong_ciphertext)
-                .is_err()
-        );
+        assert!(matches!(
+            decryption_key.decapsulate(&wrong_ciphertext),
+            Err(Error::AlgorithmMismatch)
+        ));
+        assert!(matches!(
+            decryption_key.decapsulate(&Ciphertext {
+                algorithm,
+                value: Vec::new(),
+            }),
+            Err(Error::InvalidCiphertextLength(0))
+        ));
     }
 
     #[rstest]
@@ -1804,18 +1782,57 @@ mod tests {
     #[case::shake640(Algorithm::FrodoKem640Shake)]
     #[case::shake976(Algorithm::FrodoKem976Shake)]
     #[case::shake1344(Algorithm::FrodoKem1344Shake)]
-    fn works(#[case] alg: Algorithm) {
-        let mut rng = chacha20::ChaCha8Rng::from_seed([1u8; 32]);
-        let (our_pk, our_sk) = alg.generate_keypair(&mut rng);
+    #[case::ephemeral_aes640(Algorithm::EphemeralFrodoKem640Aes)]
+    #[case::ephemeral_aes976(Algorithm::EphemeralFrodoKem976Aes)]
+    #[case::ephemeral_aes1344(Algorithm::EphemeralFrodoKem1344Aes)]
+    #[case::ephemeral_shake640(Algorithm::EphemeralFrodoKem640Shake)]
+    #[case::ephemeral_shake976(Algorithm::EphemeralFrodoKem976Shake)]
+    #[case::ephemeral_shake1344(Algorithm::EphemeralFrodoKem1344Shake)]
+    fn decapsulation_and_implicit_rejection(#[case] alg: Algorithm) {
+        use shake::{ExtendableOutput, Shake128, Shake256, Update};
 
-        let mut mu = vec![0u8; alg.params().message_length];
+        let mut rng = chacha20::ChaCha8Rng::from_seed([1u8; 32]);
+        let (pk, sk) = alg.generate_keypair(&mut rng);
+        let params = alg.params();
+
+        let mut mu = vec![0u8; params.message_length];
         rng.fill_bytes(&mut mu);
-        let mut salt = vec![0u8; alg.params().salt_length];
+        let mut salt = vec![0u8; params.salt_length];
         rng.fill_bytes(&mut salt);
-        let (our_ct, our_ess) = alg.encapsulate(&our_pk, &mu, &salt).unwrap();
-        let (our_dss, mu_prime) = alg.decapsulate(&our_sk, &our_ct).unwrap();
-        assert_eq!(our_ess.value, our_dss.value);
-        assert_eq!(mu, mu_prime);
+        let (ct, sent) = alg.encapsulate(&pk, &mu, &salt).unwrap();
+        assert_eq!(alg.decapsulate(&sk, &ct).unwrap(), sent);
+        assert_eq!(sk.decapsulate(&ct).unwrap(), sent);
+
+        // The encoding is c1 || c2 || salt. Change each matrix separately,
+        // keeping the length and salt intact so implicit rejection applies.
+        for index in [0, ct.value.len() - params.salt_length - 1] {
+            let mut modified = ct.clone();
+            modified.value[index] ^= 1;
+
+            // Both return types rule out an additional message or validity flag.
+            let rejected: SharedSecret = alg.decapsulate(&sk, &modified).unwrap();
+            let repeated: SharedSecret = sk.decapsulate(&modified).unwrap();
+            assert_eq!(rejected, repeated);
+            assert_ne!(rejected, sent);
+
+            // Compute SHAKE(ct || s) independently. The serialized key starts
+            // with s, which has the same length as the shared secret.
+            // FrodoKEM-640 uses SHAKE128, and the larger sets use SHAKE256.
+            let s = &sk.as_ref()[..params.shared_secret_length];
+            let mut expected = vec![0; params.shared_secret_length];
+            if params.n == 640 {
+                Shake128::default()
+                    .chain(modified.as_ref())
+                    .chain(s)
+                    .finalize_xof_into(&mut expected);
+            } else {
+                Shake256::default()
+                    .chain(modified.as_ref())
+                    .chain(s)
+                    .finalize_xof_into(&mut expected);
+            }
+            assert_eq!(rejected.as_ref(), expected);
+        }
     }
 
     macro_rules! serde_test {

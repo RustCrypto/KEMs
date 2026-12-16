@@ -39,7 +39,7 @@ fn test_vector(#[case] path: &str) {
         assert_eq!(ct, rsp_data.ct);
         assert_eq!(ess, rsp_data.ss);
 
-        let (dss, _) = rsp_data.scheme.decapsulate(&sk, &ct).unwrap();
+        let dss = rsp_data.scheme.decapsulate(&sk, &ct).unwrap();
         assert_eq!(dss, rsp_data.ss);
     }
 
@@ -73,7 +73,7 @@ fn test_vectors() {
             assert_eq!(ct, rsp_data.ct);
             assert_eq!(ess, rsp_data.ss);
 
-            let (dss, _) = rsp_data.scheme.decapsulate(&sk, &ct).unwrap();
+            let dss = rsp_data.scheme.decapsulate(&sk, &ct).unwrap();
             assert_eq!(dss, rsp_data.ss);
         }
     }
