@@ -148,16 +148,13 @@ fn compute_error_values(error_values: &mut [u16], z: &[u16], error: &[u8; 256], 
     // Compute beta values (error locator field elements)
     let mut delta_counter: u16 = 0;
     for i in 0..p.n1 {
-        let found_mask =
-            0u16.wrapping_sub(((0i32.wrapping_sub(error[i] as i32)) as u32 >> 31) as u16);
+        // `Choice` keeps LLVM from skipping the inner loop when `error[i]` is
+        // zero, which would make decoding time depend on the error count.
+        let found_mask = ctutils::Choice::from_u8_nz(error[i]).to_u16_mask();
         let mut local_found: u16 = 0;
 
         for j in 0..p.delta {
-            // Proper constant-time eq: both are u16
-            let diff = (j as u16) ^ delta_counter;
-            let diff_u32 = diff as u32;
-            let zero_mask = 0u16.wrapping_sub(((diff_u32 | diff_u32.wrapping_neg()) >> 31) as u16);
-            let eq_mask2 = !zero_mask; // 0xFFFF if j == delta_counter
+            let eq_mask2 = ctutils::Choice::from_u16_eq(j as u16, delta_counter).to_u16_mask();
 
             beta_j[j] ^= found_mask & eq_mask2 & GF_EXP[i];
             local_found = local_found.wrapping_add(found_mask & eq_mask2 & 1);
@@ -183,8 +180,7 @@ fn compute_error_values(error_values: &mut [u16], z: &[u16], error: &[u8; 256], 
             tmp2 = gf_mul(tmp2, 1 ^ gf_mul(inverse, beta_j[idx]));
         }
 
-        // mask1 = 0xFFFF if i < delta_real_value
-        let mask1 = 0u16.wrapping_sub(((i as u16).wrapping_sub(delta_real_value)) >> 15);
+        let mask1 = ctutils::Choice::from_u16_lt(i as u16, delta_real_value).to_u16_mask();
         e_j[i] = mask1 & gf_mul(tmp1, gf_inverse(tmp2));
     }
 
@@ -192,15 +188,11 @@ fn compute_error_values(error_values: &mut [u16], z: &[u16], error: &[u8; 256], 
     delta_counter = 0;
     for i in 0..p.n1 {
         error_values[i] = 0;
-        let found_mask =
-            0u16.wrapping_sub(((0i32.wrapping_sub(error[i] as i32)) as u32 >> 31) as u16);
+        let found_mask = ctutils::Choice::from_u8_nz(error[i]).to_u16_mask();
         let mut local_found: u16 = 0;
 
         for j in 0..p.delta {
-            let diff = (j as u16) ^ delta_counter;
-            let diff_u32 = diff as u32;
-            let zero_mask = 0u16.wrapping_sub(((diff_u32 | diff_u32.wrapping_neg()) >> 31) as u16);
-            let eq_mask = !zero_mask;
+            let eq_mask = ctutils::Choice::from_u16_eq(j as u16, delta_counter).to_u16_mask();
 
             error_values[i] ^= found_mask & eq_mask & e_j[j];
             local_found = local_found.wrapping_add(found_mask & eq_mask & 1);
@@ -244,4 +236,56 @@ pub(crate) fn reed_solomon_decode(msg: &mut [u8], cdw: &mut [u8], p: &HqcParamet
     // Extract message (positions after parity bytes)
     let parity_len = 2 * p.delta;
     msg[..p.k].copy_from_slice(&cdw[parity_len..parity_len + p.k]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{reed_solomon_decode, reed_solomon_encode};
+    use crate::params::{HQC_128, HQC_192, HQC_256, HqcParameters, MAX_N1};
+
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    /// Encode a message, corrupt `t` distinct symbols, and check that decoding
+    /// recovers the message for every `t` up to the correction capability.
+    fn roundtrip_with_errors(p: &HqcParameters) {
+        let mut state = 0x2545_f491_4f6c_dd1d;
+        for t in 0..=p.delta {
+            for _ in 0..20 {
+                let mut msg = [0u8; MAX_N1];
+                for b in &mut msg[..p.k] {
+                    *b = next(&mut state) as u8;
+                }
+                let mut cdw = [0u8; MAX_N1];
+                reed_solomon_encode(&mut cdw, &msg, p);
+
+                let mut hit = [false; MAX_N1];
+                let mut placed = 0;
+                while placed < t {
+                    let pos = next(&mut state) as usize % p.n1;
+                    let err = (next(&mut state) % 255) as u8 + 1;
+                    if !hit[pos] {
+                        hit[pos] = true;
+                        cdw[pos] ^= err;
+                        placed += 1;
+                    }
+                }
+
+                let mut out = [0u8; MAX_N1];
+                reed_solomon_decode(&mut out, &mut cdw, p);
+                assert_eq!(out[..p.k], msg[..p.k], "t = {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn corrects_up_to_delta_errors() {
+        roundtrip_with_errors(&HQC_128);
+        roundtrip_with_errors(&HQC_192);
+        roundtrip_with_errors(&HQC_256);
+    }
 }
