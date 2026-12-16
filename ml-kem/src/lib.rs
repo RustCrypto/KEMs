@@ -68,6 +68,9 @@ mod param;
 // PKCS#8 key encoding support (doc comments in module)
 pub mod pkcs8;
 
+// Incremental (split) encapsulation (doc comments in module)
+pub mod incremental;
+
 pub use array::{self, ArraySize};
 pub use decapsulation_key::DecapsulationKey;
 #[allow(deprecated)]

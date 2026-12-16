@@ -41,6 +41,15 @@ When the `keccak` backend supports parallel permutations, ML-KEM samples the pub
 matrix and noise vectors in batches. Hardware acceleration also works in `no_std`
 builds without `alloc`.
 
+## Incremental encapsulation
+
+The `incremental` module splits encapsulation in two steps, as needed by protocols such as
+Signal's [ML-KEM Braid]. The first step needs only a 64-byte header (the matrix seed and the
+hash of the encapsulation key) and yields the shared key and the first part of the ciphertext.
+The second step needs the rest of the encapsulation key and yields the second part. The two
+parts concatenated are an ordinary [FIPS 203] ciphertext and decapsulate as usual. The split
+API itself is not part of FIPS 203.
+
 ## Features
 
 The following features are provided by this crate:
@@ -102,3 +111,4 @@ dual licensed as above, without any additional terms or conditions.
 [CRYSTALS-Kyber]: https://pq-crystals.org/kyber/
 [NIST]: https://www.nist.gov/cryptography
 [Post-Quantum Cryptography]: https://csrc.nist.gov/projects/post-quantum-cryptography
+[ML-KEM Braid]: https://signal.org/docs/specifications/mlkembraid/
