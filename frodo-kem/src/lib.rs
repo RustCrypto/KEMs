@@ -23,7 +23,8 @@
 //! Send the ciphertext to the recipient, who derives the same secret with
 //! [`DecryptionKey::decapsulate`]. Use authenticated encryption for application data.
 //!
-//! ```
+#![cfg_attr(feature = "frodo640shake", doc = "```")]
+#![cfg_attr(not(feature = "frodo640shake"), doc = "```ignore")]
 //! use frodo_kem::Algorithm;
 //! use getrandom::{SysRng, rand_core::UnwrapErr};
 //!
@@ -47,7 +48,8 @@
 //! For more information, see Clause 14 of
 //! [ISO/IEC 18033-2:2006/Amd 2:2026](https://www.iso.org/standard/86890.html).
 //!
-//! ```
+#![cfg_attr(feature = "efrodo1344shake", doc = "```")]
+#![cfg_attr(not(feature = "efrodo1344shake"), doc = "```ignore")]
 //! use frodo_kem::Algorithm;
 //! use getrandom::{SysRng, rand_core::UnwrapErr};
 //!
@@ -1607,7 +1609,6 @@ pub struct AlgorithmParams {
 mod tests {
     use super::*;
     use rand_core::{Rng, SeedableRng};
-    use rstest::*;
 
     // Regression test for the `encryption_key_from_decryption_key` API-contract
     // gap: unlike its siblings `encapsulate_with_rng`/`decapsulate`, it neither
@@ -1615,6 +1616,7 @@ mod tests {
     // A correctly-tagged, correctly-sized decryption key for one parameter set,
     // handed to a different (larger) parameter set, panicked on an out-of-bounds
     // slice instead of returning `Error::AlgorithmMismatch`.
+    #[cfg(all(feature = "frodo640aes", feature = "frodo1344shake"))]
     #[test]
     fn encryption_key_from_decryption_key_rejects_algorithm_mismatch() {
         // No genuine key material needed to reach this -- an all-zero buffer of
@@ -1632,6 +1634,7 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "frodo640shake", feature = "efrodo640shake"))]
     #[test]
     fn conformance_boundaries() {
         let algorithm = Algorithm::FrodoKem640Shake;
@@ -1670,20 +1673,14 @@ mod tests {
         ));
     }
 
-    #[rstest]
-    #[case::aes640(Algorithm::FrodoKem640Aes)]
-    #[case::aes976(Algorithm::FrodoKem976Aes)]
-    #[case::aes1344(Algorithm::FrodoKem1344Aes)]
-    #[case::shake640(Algorithm::FrodoKem640Shake)]
-    #[case::shake976(Algorithm::FrodoKem976Shake)]
-    #[case::shake1344(Algorithm::FrodoKem1344Shake)]
-    #[case::ephemeral_aes640(Algorithm::EphemeralFrodoKem640Aes)]
-    #[case::ephemeral_aes976(Algorithm::EphemeralFrodoKem976Aes)]
-    #[case::ephemeral_aes1344(Algorithm::EphemeralFrodoKem1344Aes)]
-    #[case::ephemeral_shake640(Algorithm::EphemeralFrodoKem640Shake)]
-    #[case::ephemeral_shake976(Algorithm::EphemeralFrodoKem976Shake)]
-    #[case::ephemeral_shake1344(Algorithm::EphemeralFrodoKem1344Shake)]
-    fn decapsulation_and_implicit_rejection(#[case] alg: Algorithm) {
+    #[test]
+    fn decapsulation_and_implicit_rejection() {
+        for &alg in Algorithm::enabled_algorithms() {
+            check_decapsulation(alg);
+        }
+    }
+
+    fn check_decapsulation(alg: Algorithm) {
         use shake::{ExtendableOutput, Shake128, Shake256, Update};
 
         let mut rng = chacha20::ChaCha8Rng::from_seed([1u8; 32]);
@@ -1733,58 +1730,23 @@ mod tests {
     macro_rules! serde_test {
         ($name:ident, $ser:path, $de:path) => {
             #[cfg(feature = "serde")]
-            #[rstest]
-            #[case::aes640(Algorithm::FrodoKem640Aes)]
-            #[case::aes976(Algorithm::FrodoKem976Aes)]
-            #[case::aes1344(Algorithm::FrodoKem1344Aes)]
-            #[case::shake640(Algorithm::FrodoKem640Shake)]
-            #[case::shake976(Algorithm::FrodoKem976Shake)]
-            #[case::shake1344(Algorithm::FrodoKem1344Shake)]
-            #[case::aes640(Algorithm::EphemeralFrodoKem640Aes)]
-            #[case::aes976(Algorithm::EphemeralFrodoKem976Aes)]
-            #[case::aes1344(Algorithm::EphemeralFrodoKem1344Aes)]
-            #[case::shake640(Algorithm::EphemeralFrodoKem640Shake)]
-            #[case::shake976(Algorithm::EphemeralFrodoKem976Shake)]
-            #[case::shake1344(Algorithm::EphemeralFrodoKem1344Shake)]
-            fn $name(#[case] alg: Algorithm) {
-                let mut rng = chacha20::ChaCha8Rng::from_seed([3u8; 32]);
-                let (pk, sk) = alg.generate_keypair(&mut rng);
-                let (ct, ss) = alg.encapsulate_with_rng(&pk, &mut rng).unwrap();
+            #[test]
+            fn $name() {
+                for &alg in Algorithm::enabled_algorithms() {
+                    let mut rng = chacha20::ChaCha8Rng::from_seed([3u8; 32]);
+                    let (pk, sk) = alg.generate_keypair(&mut rng);
+                    let (ct, ss) = alg.encapsulate_with_rng(&pk, &mut rng).unwrap();
 
-                let pk_str = $ser(&pk);
-                let sk_str = $ser(&sk);
-                let ct_str = $ser(&ct);
-                let ss_str = $ser(&ss);
+                    let pk2: EncryptionKey = $de(&$ser(&pk).unwrap()).unwrap();
+                    let sk2: DecryptionKey = $de(&$ser(&sk).unwrap()).unwrap();
+                    let ct2: Ciphertext = $de(&$ser(&ct).unwrap()).unwrap();
+                    let ss2: SharedSecret = $de(&$ser(&ss).unwrap()).unwrap();
 
-                assert!(pk_str.is_ok());
-                assert!(sk_str.is_ok());
-                assert!(ct_str.is_ok());
-                assert!(ss_str.is_ok());
-
-                let pk_str = pk_str.unwrap();
-                let sk_str = sk_str.unwrap();
-                let ct_str = ct_str.unwrap();
-                let ss_str = ss_str.unwrap();
-
-                let pk2 = $de(&pk_str);
-                let sk2 = $de(&sk_str);
-                let ct2 = $de(&ct_str);
-                let ss2 = $de(&ss_str);
-
-                assert!(pk2.is_ok());
-                assert!(sk2.is_ok());
-                assert!(ct2.is_ok());
-                assert!(ss2.is_ok());
-
-                let pk2 = pk2.unwrap();
-                let sk2 = sk2.unwrap();
-                let ct2 = ct2.unwrap();
-                let ss2 = ss2.unwrap();
-
-                assert_eq!(pk, pk2);
-                assert_eq!(sk, sk2);
-                assert_eq!(ct, ct2);
-                assert_eq!(ss, ss2);
+                    assert_eq!(pk, pk2, "{alg}");
+                    assert_eq!(sk, sk2, "{alg}");
+                    assert_eq!(ct, ct2, "{alg}");
+                    assert_eq!(ss, ss2, "{alg}");
+                }
             }
         };
     }
