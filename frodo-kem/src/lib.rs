@@ -89,8 +89,6 @@ compile_error!("no algorithm feature enabled");
 
 #[macro_use]
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 pub mod kem;
 pub use kem::{DecapsulationKey as KemDecapsulationKey, EncapsulationKey as KemEncapsulationKey};
@@ -110,7 +108,7 @@ use rand_core::CryptoRng;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[cfg(feature = "serde")]
-use alloc::string::{String, ToString};
+use alloc::string::String;
 
 macro_rules! serde_impl {
     ($name:ident, $from_method:ident) => {
@@ -124,7 +122,7 @@ macro_rules! serde_impl {
                     use serde::ser::SerializeStruct;
 
                     let mut map = s.serialize_struct(stringify!($name), 2)?;
-                    map.serialize_field("algorithm", &self.algorithm.to_string())?;
+                    map.serialize_field("algorithm", self.algorithm.as_str())?;
                     map.serialize_field("value", &hex::encode(&self.value))?;
                     map.end()
                 } else {
@@ -193,7 +191,7 @@ macro_rules! serde_impl {
                         }
                     }
                     const FIELDS: &[&str] = &["algorithm", "value"];
-                    d.deserialize_struct("Ciphertext", FIELDS, FieldVisitor)
+                    d.deserialize_struct(stringify!($name), FIELDS, FieldVisitor)
                 } else {
                     struct BytesVisitor;
 
@@ -566,154 +564,20 @@ impl Default for Algorithm {
     }
 }
 
-#[cfg(feature = "std")]
 impl core::fmt::Display for Algorithm {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        static ALGORITHMS: std::sync::LazyLock<std::collections::HashMap<Algorithm, String>> =
-            std::sync::LazyLock::new(|| {
-                let mut set = std::collections::HashMap::new();
-                #[cfg(feature = "frodo640aes")]
-                set.insert(
-                    Algorithm::FrodoKem640Aes,
-                    FrodoKem640Aes::default().algorithm(),
-                );
-                #[cfg(feature = "frodo976aes")]
-                set.insert(
-                    Algorithm::FrodoKem976Aes,
-                    FrodoKem976Aes::default().algorithm(),
-                );
-                #[cfg(feature = "frodo1344aes")]
-                set.insert(
-                    Algorithm::FrodoKem1344Aes,
-                    FrodoKem1344Aes::default().algorithm(),
-                );
-                #[cfg(feature = "frodo640shake")]
-                set.insert(
-                    Algorithm::FrodoKem640Shake,
-                    FrodoKem640Shake::default().algorithm(),
-                );
-                #[cfg(feature = "frodo976shake")]
-                set.insert(
-                    Algorithm::FrodoKem976Shake,
-                    FrodoKem976Shake::default().algorithm(),
-                );
-                #[cfg(feature = "frodo1344shake")]
-                set.insert(
-                    Algorithm::FrodoKem1344Shake,
-                    FrodoKem1344Shake::default().algorithm(),
-                );
-                #[cfg(feature = "efrodo640aes")]
-                set.insert(
-                    Algorithm::EphemeralFrodoKem640Aes,
-                    EphemeralFrodoKem640Aes::default().algorithm(),
-                );
-                #[cfg(feature = "efrodo976aes")]
-                set.insert(
-                    Algorithm::EphemeralFrodoKem976Aes,
-                    EphemeralFrodoKem976Aes::default().algorithm(),
-                );
-                #[cfg(feature = "efrodo1344aes")]
-                set.insert(
-                    Algorithm::EphemeralFrodoKem1344Aes,
-                    EphemeralFrodoKem1344Aes::default().algorithm(),
-                );
-                #[cfg(feature = "efrodo640shake")]
-                set.insert(
-                    Algorithm::EphemeralFrodoKem640Shake,
-                    EphemeralFrodoKem640Shake::default().algorithm(),
-                );
-                #[cfg(feature = "efrodo976shake")]
-                set.insert(
-                    Algorithm::EphemeralFrodoKem976Shake,
-                    EphemeralFrodoKem976Shake::default().algorithm(),
-                );
-                #[cfg(feature = "efrodo1344shake")]
-                set.insert(
-                    Algorithm::EphemeralFrodoKem1344Shake,
-                    EphemeralFrodoKem1344Shake::default().algorithm(),
-                );
-
-                set
-            });
-        let ss = &(*ALGORITHMS)[self];
-        write!(f, "{}", ss)
+        f.write_str(self.as_str())
     }
 }
 
-#[cfg(feature = "std")]
 impl core::str::FromStr for Algorithm {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        static ALGORITHMS: std::sync::LazyLock<std::collections::HashMap<String, Algorithm>> =
-            std::sync::LazyLock::new(|| {
-                let mut set = std::collections::HashMap::new();
-                #[cfg(feature = "frodo640aes")]
-                set.insert(
-                    FrodoKem640Aes::default().algorithm(),
-                    Algorithm::FrodoKem640Aes,
-                );
-                #[cfg(feature = "frodo976aes")]
-                set.insert(
-                    FrodoKem976Aes::default().algorithm(),
-                    Algorithm::FrodoKem976Aes,
-                );
-                #[cfg(feature = "frodo1344aes")]
-                set.insert(
-                    FrodoKem1344Aes::default().algorithm(),
-                    Algorithm::FrodoKem1344Aes,
-                );
-                #[cfg(feature = "frodo640shake")]
-                set.insert(
-                    FrodoKem640Shake::default().algorithm(),
-                    Algorithm::FrodoKem640Shake,
-                );
-                #[cfg(feature = "frodo976shake")]
-                set.insert(
-                    FrodoKem976Shake::default().algorithm(),
-                    Algorithm::FrodoKem976Shake,
-                );
-                #[cfg(feature = "frodo1344shake")]
-                set.insert(
-                    FrodoKem1344Shake::default().algorithm(),
-                    Algorithm::FrodoKem1344Shake,
-                );
-                #[cfg(feature = "efrodo640aes")]
-                set.insert(
-                    EphemeralFrodoKem640Aes::default().algorithm(),
-                    Algorithm::EphemeralFrodoKem640Aes,
-                );
-                #[cfg(feature = "efrodo976aes")]
-                set.insert(
-                    EphemeralFrodoKem976Aes::default().algorithm(),
-                    Algorithm::EphemeralFrodoKem976Aes,
-                );
-                #[cfg(feature = "efrodo1344aes")]
-                set.insert(
-                    EphemeralFrodoKem1344Aes::default().algorithm(),
-                    Algorithm::EphemeralFrodoKem1344Aes,
-                );
-                #[cfg(feature = "efrodo640shake")]
-                set.insert(
-                    EphemeralFrodoKem640Shake::default().algorithm(),
-                    Algorithm::EphemeralFrodoKem640Shake,
-                );
-                #[cfg(feature = "efrodo976shake")]
-                set.insert(
-                    EphemeralFrodoKem976Shake::default().algorithm(),
-                    Algorithm::EphemeralFrodoKem976Shake,
-                );
-                #[cfg(feature = "efrodo1344shake")]
-                set.insert(
-                    EphemeralFrodoKem1344Shake::default().algorithm(),
-                    Algorithm::EphemeralFrodoKem1344Shake,
-                );
-
-                set
-            });
-        (*ALGORITHMS)
-            .get(s)
+        Self::enabled_algorithms()
+            .iter()
             .copied()
+            .find(|algorithm| algorithm.as_str() == s)
             .ok_or(Error::UnsupportedAlgorithm)
     }
 }
@@ -867,7 +731,7 @@ impl serde::Serialize for Algorithm {
         S: serde::Serializer,
     {
         if s.is_human_readable() {
-            s.serialize_str(&self.to_string())
+            s.serialize_str(self.as_str())
         } else {
             s.serialize_u8(u8::from(*self))
         }
@@ -891,6 +755,37 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
 }
 
 impl Algorithm {
+    // These names are part of the human-readable serialization format
+    // and appear in the headers of the reference test vectors.
+    const fn as_str(&self) -> &'static str {
+        match self {
+            #[cfg(feature = "frodo640aes")]
+            Self::FrodoKem640Aes => "FrodoKEM-640-AES",
+            #[cfg(feature = "frodo976aes")]
+            Self::FrodoKem976Aes => "FrodoKEM-976-AES",
+            #[cfg(feature = "frodo1344aes")]
+            Self::FrodoKem1344Aes => "FrodoKEM-1344-AES",
+            #[cfg(feature = "frodo640shake")]
+            Self::FrodoKem640Shake => "FrodoKEM-640-SHAKE",
+            #[cfg(feature = "frodo976shake")]
+            Self::FrodoKem976Shake => "FrodoKEM-976-SHAKE",
+            #[cfg(feature = "frodo1344shake")]
+            Self::FrodoKem1344Shake => "FrodoKEM-1344-SHAKE",
+            #[cfg(feature = "efrodo640aes")]
+            Self::EphemeralFrodoKem640Aes => "eFrodoKEM-640-AES",
+            #[cfg(feature = "efrodo976aes")]
+            Self::EphemeralFrodoKem976Aes => "eFrodoKEM-976-AES",
+            #[cfg(feature = "efrodo1344aes")]
+            Self::EphemeralFrodoKem1344Aes => "eFrodoKEM-1344-AES",
+            #[cfg(feature = "efrodo640shake")]
+            Self::EphemeralFrodoKem640Shake => "eFrodoKEM-640-SHAKE",
+            #[cfg(feature = "efrodo976shake")]
+            Self::EphemeralFrodoKem976Shake => "eFrodoKEM-976-SHAKE",
+            #[cfg(feature = "efrodo1344shake")]
+            Self::EphemeralFrodoKem1344Shake => "eFrodoKEM-1344-SHAKE",
+        }
+    }
+
     /// Get the enabled algorithms
     #[must_use]
     pub fn enabled_algorithms() -> &'static [Algorithm] {

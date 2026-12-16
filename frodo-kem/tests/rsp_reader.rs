@@ -47,7 +47,9 @@ impl RspReader {
         let mut line = String::new();
         // Scheme
         buf_reader.read_line(&mut line).unwrap();
-        let scheme = line.trim()[2..].parse::<Algorithm>().unwrap();
+        let name = &line.trim()[2..];
+        let scheme = name.parse::<Algorithm>().unwrap();
+        assert_eq!(scheme.to_string(), name);
         line.clear();
         buf_reader.read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "");
