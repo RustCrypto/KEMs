@@ -60,8 +60,28 @@
 //! recipient gets a fallback shared key. Use authenticated encryption for
 //! application data.
 //!
-//! Use [`dynamic`] to select a parameter set at runtime. The `serde` feature
-//! enables serialization of the algorithm-tagged values in that module.
+//! ## Saving and restoring keys
+//!
+//! [`DecapsulationKey`] exports its secret seed with [`KeyExport::to_bytes`].
+//! Store the parameter set alongside the seed. [`FromSeed::from_seed`]
+//! regenerates both keys from it.
+//!
+#![cfg_attr(all(feature = "getrandom", feature = "frodo640shake"), doc = "```")]
+#![cfg_attr(
+    not(all(feature = "getrandom", feature = "frodo640shake")),
+    doc = "```ignore"
+)]
+//! use frodo_kem::{FromSeed, FrodoKem640Shake, Kem, KeyExport, Seed};
+//!
+//! let (dk, ek) = FrodoKem640Shake::generate_keypair();
+//! let seed: Seed<FrodoKem640Shake> = dk.to_bytes();
+//! let (_restored_dk, restored_ek) = FrodoKem640Shake::from_seed(&seed);
+//! assert_eq!(restored_ek, ek);
+//! ```
+//!
+//! Use [`dynamic`] for expanded private keys or to select a parameter set
+//! at runtime. The `serde` feature enables serialization of the
+//! algorithm-tagged values in that module.
 //! The `hazmat` feature exposes the low-level traits and types for custom
 //! implementations.
 
@@ -94,7 +114,7 @@ mod typed;
 
 pub use error::{Error, FrodoResult};
 pub use kem::{
-    self, Ciphertext, Decapsulate, Decapsulator, Encapsulate, Generate, InvalidKey, Kem, Key,
-    KeyExport, KeyInit, KeySizeUser, SharedKey, TryDecapsulate, TryKeyInit,
+    self, Ciphertext, Decapsulate, Decapsulator, Encapsulate, FromSeed, Generate, InvalidKey, Kem,
+    Key, KeyExport, KeyInit, KeySizeUser, Seed, SharedKey, TryDecapsulate, TryKeyInit,
 };
 pub use typed::*;
