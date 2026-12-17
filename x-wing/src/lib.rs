@@ -189,6 +189,8 @@ impl TryFrom<&[u8]> for EncapsulationKey {
 #[derive(Clone)]
 pub struct DecapsulationKey {
     sk: [u8; DECAPSULATION_KEY_SIZE],
+    sk_m: MlKem768DecapsulationKey,
+    sk_x: StaticSecret,
     ek: EncapsulationKey,
 }
 
@@ -209,18 +211,13 @@ impl Debug for DecapsulationKey {
 }
 
 impl DecapsulationKey {
-    fn decapsulate_inner(
-        &self,
-        ct: &CiphertextMessage,
-    ) -> (SharedKey, x25519_dalek::SharedSecret, PublicKey) {
-        let (sk_m, sk_x, _pk_m, pk_x) = expand_key(&self.sk);
-
-        let ss_m = sk_m.decapsulate(&ct.ct_m);
+    fn decapsulate_inner(&self, ct: &CiphertextMessage) -> (SharedKey, x25519_dalek::SharedSecret) {
+        let ss_m = self.sk_m.decapsulate(&ct.ct_m);
 
         // equal to ss_x = x25519(sk_x, ct_x)
-        let ss_x = sk_x.diffie_hellman(&ct.ct_x);
+        let ss_x = self.sk_x.diffie_hellman(&ct.ct_x);
 
-        (ss_m, ss_x, pk_x)
+        (ss_m, ss_x)
     }
 }
 
@@ -228,9 +225,9 @@ impl Decapsulate for DecapsulationKey {
     #[allow(clippy::similar_names)] // So we can use the names as in the RFC
     fn decapsulate(&self, ct: &Ciphertext) -> SharedKey {
         let ct = CiphertextMessage::from(ct);
-        let (ss_m, ss_x, pk_x) = self.decapsulate_inner(&ct);
+        let (ss_m, ss_x) = self.decapsulate_inner(&ct);
 
-        combiner(&ss_m, &ss_x, &ct.ct_x, &pk_x)
+        combiner(&ss_m, &ss_x, &ct.ct_x, &self.ek.pk_x)
     }
 }
 
@@ -270,9 +267,14 @@ impl KeySizeUser for DecapsulationKey {
 
 impl KeyInit for DecapsulationKey {
     fn new(key: &Key<Self>) -> Self {
-        let (_sk_m, _sk_x, pk_m, pk_x) = expand_key(key.as_ref());
+        let (sk_m, sk_x, pk_m, pk_x) = expand_key(key.as_ref());
         let ek = EncapsulationKey { pk_m, pk_x };
-        Self { sk: key.0, ek }
+        Self {
+            sk: key.0,
+            sk_m,
+            sk_x,
+            ek,
+        }
     }
 }
 
@@ -321,13 +323,13 @@ impl TryDecapsulate for DecapsulationKeyRejectNonContrib {
     #[allow(clippy::similar_names)] // So we can use the names as in the RFC
     fn try_decapsulate(&self, ct: &Ciphertext) -> Result<SharedKey, Self::Error> {
         let ct = CiphertextMessage::from(ct);
-        let (ss_m, ss_x, pk_x) = self.0.decapsulate_inner(&ct);
+        let (ss_m, ss_x) = self.0.decapsulate_inner(&ct);
 
         if !ss_x.was_contributory() {
             return Err(DecapsulationError);
         }
 
-        Ok(combiner(&ss_m, &ss_x, &ct.ct_x, &pk_x))
+        Ok(combiner(&ss_m, &ss_x, &ct.ct_x, &self.0.ek.pk_x))
     }
 }
 

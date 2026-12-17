@@ -3,7 +3,10 @@
 use core::convert::Infallible;
 use rand_core::{TryCryptoRng, TryRng, utils};
 use serde::Deserialize;
-use x_wing::{Decapsulate, Encapsulate, Kem, KeyExport, XWingKem};
+use x_wing::{
+    Decapsulate, DecapsulationKeyRejectNonContrib, Encapsulate, Kem, KeyExport, TryDecapsulate,
+    XWingKem,
+};
 
 #[derive(Deserialize)]
 struct TestVector {
@@ -82,4 +85,7 @@ fn run_test(test_vector: TestVector) {
 
     let ss = sk.decapsulate(&ct);
     assert_eq!(ss, test_vector.ss);
+
+    let sk = DecapsulationKeyRejectNonContrib::from(*sk.as_bytes());
+    assert_eq!(sk.try_decapsulate(&ct).ok(), Some(ss));
 }
