@@ -21,6 +21,7 @@ default = [
     "serde",
     "std"
 ]
+getrandom = ["kem/getrandom"]
 hazmat = []
 efrodo = [
     "efrodo640aes",
@@ -88,6 +89,7 @@ toml = "1"
 features = [
     "frodo",
     "efrodo",
+    "getrandom",
     "openssl",
     "serde",
 ]

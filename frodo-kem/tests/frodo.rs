@@ -1,6 +1,6 @@
 //! Official known-answer tests for the dynamic and typed `FrodoKEM` APIs.
 
-use kem::{Decapsulate, Encapsulate, Kem, KeyExport};
+use frodo_kem::kem::{Decapsulate, Encapsulate, Kem, KeyExport};
 
 mod rng;
 mod rsp_reader;
@@ -57,7 +57,7 @@ mod test_vector {
             #[cfg(feature = $feature)]
             #[test]
             fn $name() {
-                super::check_vectors::<frodo_kem::kem::$algorithm>(concat!("tests/", $file));
+                super::check_vectors::<frodo_kem::$algorithm>(concat!("tests/", $file));
             }
         };
     }

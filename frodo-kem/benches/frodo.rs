@@ -6,7 +6,7 @@
 use criterion::{
     BenchmarkGroup, Criterion, criterion_group, criterion_main, measurement::Measurement,
 };
-use frodo_kem::*;
+use frodo_kem::dynamic::Algorithm;
 use rand_core::SeedableRng;
 
 fn bench_keygen<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
