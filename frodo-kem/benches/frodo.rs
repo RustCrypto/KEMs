@@ -13,44 +13,44 @@ fn bench_keygen<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
     let mut rng = chacha20::ChaCha8Rng::seed_from_u64(42);
     group.bench_function("KeyGen 640Aes", |b| {
         b.iter(|| {
-            let (_pk, _sk) = Algorithm::FrodoKem640Aes.generate_keypair(&mut rng);
+            let (_sk, _pk) = Algorithm::FrodoKem640Aes.generate_keypair_from_rng(&mut rng);
         });
     });
 
     group.bench_function("KeyGen 976Aes", |b| {
         b.iter(|| {
-            let (_pk, _sk) = Algorithm::FrodoKem976Aes.generate_keypair(&mut rng);
+            let (_sk, _pk) = Algorithm::FrodoKem976Aes.generate_keypair_from_rng(&mut rng);
         });
     });
 
     group.bench_function("KeyGen 1344Aes", |b| {
         b.iter(|| {
-            let (_pk, _sk) = Algorithm::FrodoKem1344Aes.generate_keypair(&mut rng);
+            let (_sk, _pk) = Algorithm::FrodoKem1344Aes.generate_keypair_from_rng(&mut rng);
         });
     });
 
     group.bench_function("KeyGen 640Shake", |b| {
         b.iter(|| {
-            let (_pk, _sk) = Algorithm::FrodoKem640Shake.generate_keypair(&mut rng);
+            let (_sk, _pk) = Algorithm::FrodoKem640Shake.generate_keypair_from_rng(&mut rng);
         });
     });
 
     group.bench_function("KeyGen 976Shake", |b| {
         b.iter(|| {
-            let (_pk, _sk) = Algorithm::FrodoKem976Shake.generate_keypair(&mut rng);
+            let (_sk, _pk) = Algorithm::FrodoKem976Shake.generate_keypair_from_rng(&mut rng);
         });
     });
 
     group.bench_function("KeyGen 1344Shake", |b| {
         b.iter(|| {
-            let (_pk, _sk) = Algorithm::FrodoKem1344Shake.generate_keypair(&mut rng);
+            let (_sk, _pk) = Algorithm::FrodoKem1344Shake.generate_keypair_from_rng(&mut rng);
         });
     });
 }
 
 fn bench_encapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
     let mut rng = chacha20::ChaCha8Rng::seed_from_u64(42);
-    let (pk, _sk) = Algorithm::FrodoKem640Aes.generate_keypair(&mut rng);
+    let (_sk, pk) = Algorithm::FrodoKem640Aes.generate_keypair_from_rng(&mut rng);
     group.bench_function("Encapsulate 640Aes", |b| {
         b.iter(|| {
             let (_ct, _ss) = Algorithm::FrodoKem640Aes
@@ -59,7 +59,7 @@ fn bench_encapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, _sk) = Algorithm::FrodoKem976Aes.generate_keypair(&mut rng);
+    let (_sk, pk) = Algorithm::FrodoKem976Aes.generate_keypair_from_rng(&mut rng);
     group.bench_function("Encapsulate 976Aes", |b| {
         b.iter(|| {
             let (_ct, _ss) = Algorithm::FrodoKem976Aes
@@ -68,7 +68,7 @@ fn bench_encapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, _sk) = Algorithm::FrodoKem1344Aes.generate_keypair(&mut rng);
+    let (_sk, pk) = Algorithm::FrodoKem1344Aes.generate_keypair_from_rng(&mut rng);
     group.bench_function("Encapsulate 1344Aes", |b| {
         b.iter(|| {
             let (_ct, _ss) = Algorithm::FrodoKem1344Aes
@@ -77,7 +77,7 @@ fn bench_encapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, _sk) = Algorithm::FrodoKem640Shake.generate_keypair(&mut rng);
+    let (_sk, pk) = Algorithm::FrodoKem640Shake.generate_keypair_from_rng(&mut rng);
     group.bench_function("Encapsulate 640Shake", |b| {
         b.iter(|| {
             let (_ct, _ss) = Algorithm::FrodoKem640Shake
@@ -86,7 +86,7 @@ fn bench_encapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, _sk) = Algorithm::FrodoKem976Shake.generate_keypair(&mut rng);
+    let (_sk, pk) = Algorithm::FrodoKem976Shake.generate_keypair_from_rng(&mut rng);
     group.bench_function("Encapsulate 976Shake", |b| {
         b.iter(|| {
             let (_ct, _ss) = Algorithm::FrodoKem976Shake
@@ -95,7 +95,7 @@ fn bench_encapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, _sk) = Algorithm::FrodoKem1344Shake.generate_keypair(&mut rng);
+    let (_sk, pk) = Algorithm::FrodoKem1344Shake.generate_keypair_from_rng(&mut rng);
     group.bench_function("Encapsulate 1344Shake", |b| {
         b.iter(|| {
             let (_ct, _ss) = Algorithm::FrodoKem1344Shake
@@ -107,7 +107,7 @@ fn bench_encapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
 
 fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
     let mut rng = chacha20::ChaCha8Rng::seed_from_u64(42);
-    let (pk, sk) = Algorithm::FrodoKem640Aes.generate_keypair(&mut rng);
+    let (sk, pk) = Algorithm::FrodoKem640Aes.generate_keypair_from_rng(&mut rng);
     let (ct, _ss) = Algorithm::FrodoKem640Aes
         .encapsulate_with_rng(&pk, &mut rng)
         .unwrap();
@@ -117,7 +117,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, sk) = Algorithm::FrodoKem976Aes.generate_keypair(&mut rng);
+    let (sk, pk) = Algorithm::FrodoKem976Aes.generate_keypair_from_rng(&mut rng);
     let (ct, _ss) = Algorithm::FrodoKem976Aes
         .encapsulate_with_rng(&pk, &mut rng)
         .unwrap();
@@ -127,7 +127,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, sk) = Algorithm::FrodoKem1344Aes.generate_keypair(&mut rng);
+    let (sk, pk) = Algorithm::FrodoKem1344Aes.generate_keypair_from_rng(&mut rng);
     let (ct, _ss) = Algorithm::FrodoKem1344Aes
         .encapsulate_with_rng(&pk, &mut rng)
         .unwrap();
@@ -137,7 +137,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, sk) = Algorithm::FrodoKem640Shake.generate_keypair(&mut rng);
+    let (sk, pk) = Algorithm::FrodoKem640Shake.generate_keypair_from_rng(&mut rng);
     let (ct, _ss) = Algorithm::FrodoKem640Shake
         .encapsulate_with_rng(&pk, &mut rng)
         .unwrap();
@@ -147,7 +147,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, sk) = Algorithm::FrodoKem976Shake.generate_keypair(&mut rng);
+    let (sk, pk) = Algorithm::FrodoKem976Shake.generate_keypair_from_rng(&mut rng);
     let (ct, _ss) = Algorithm::FrodoKem976Shake
         .encapsulate_with_rng(&pk, &mut rng)
         .unwrap();
@@ -157,7 +157,7 @@ fn bench_decapsulate<M: Measurement>(group: &mut BenchmarkGroup<'_, M>) {
         });
     });
 
-    let (pk, sk) = Algorithm::FrodoKem1344Shake.generate_keypair(&mut rng);
+    let (sk, pk) = Algorithm::FrodoKem1344Shake.generate_keypair_from_rng(&mut rng);
     let (ct, _ss) = Algorithm::FrodoKem1344Shake
         .encapsulate_with_rng(&pk, &mut rng)
         .unwrap();

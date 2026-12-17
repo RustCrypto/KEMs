@@ -3,8 +3,8 @@
 //! Each key, ciphertext, and shared secret carries an [`Algorithm`] tag.
 //! The `serde` feature preserves these tags during serialization.
 //!
-//! [`Algorithm::generate_keypair`] returns the public key first. The
-//! [`Kem`](crate::Kem) trait at the crate root returns the private key first.
+//! [`Algorithm::generate_keypair_from_rng`] returns the private key first,
+//! following [`Kem::generate_keypair_from_rng`](crate::Kem::generate_keypair_from_rng).
 //!
 #![cfg_attr(feature = "frodo640shake", doc = "```")]
 #![cfg_attr(not(feature = "frodo640shake"), doc = "```ignore")]
@@ -13,7 +13,7 @@
 //!
 //! let mut rng = UnwrapErr(SysRng);
 //! let alg = Algorithm::FrodoKem640Shake;
-//! let (ek, dk) = alg.generate_keypair(&mut rng);
+//! let (dk, ek) = alg.generate_keypair_from_rng(&mut rng);
 //! let (ct, sent) = ek.encapsulate_with_rng(&mut rng).unwrap();
 //! assert_eq!(sent, dk.decapsulate(&ct).unwrap());
 //! ```
@@ -33,7 +33,7 @@
 //!
 //! let mut rng = UnwrapErr(SysRng);
 //! let alg = Algorithm::EphemeralFrodoKem1344Shake;
-//! let (ek, dk) = alg.generate_keypair(&mut rng);
+//! let (dk, ek) = alg.generate_keypair_from_rng(&mut rng);
 //! let (ct, sent) = ek.encapsulate_with_rng(&mut rng).unwrap();
 //! assert_eq!(sent, alg.decapsulate(&dk, &ct).unwrap());
 //! ```
@@ -1188,11 +1188,13 @@ impl Algorithm {
         }
     }
 
-    /// Generate a new keypair consisting of a [`EncryptionKey`] and a [`DecryptionKey`]
-    pub fn generate_keypair<R: CryptoRng + ?Sized>(
+    /// Generate a [`DecryptionKey`] and its corresponding [`EncryptionKey`].
+    ///
+    /// The first element is the private key. Share only the second element.
+    pub fn generate_keypair_from_rng<R: CryptoRng + ?Sized>(
         &self,
         rng: &mut R,
-    ) -> (EncryptionKey, DecryptionKey) {
+    ) -> (DecryptionKey, EncryptionKey) {
         match self {
             #[cfg(feature = "frodo640aes")]
             Self::FrodoKem640Aes => self.inner_generate_keypair::<FrodoKem640Aes, R>(rng),
@@ -1236,16 +1238,16 @@ impl Algorithm {
     fn inner_generate_keypair<K: Kem, R: CryptoRng + ?Sized>(
         &self,
         rng: &mut R,
-    ) -> (EncryptionKey, DecryptionKey) {
+    ) -> (DecryptionKey, EncryptionKey) {
         let (pk, sk) = K::default().generate_keypair(rng);
         (
-            EncryptionKey {
-                algorithm: *self,
-                value: pk.0,
-            },
             DecryptionKey {
                 algorithm: *self,
                 value: sk.into_vec(),
+            },
+            EncryptionKey {
+                algorithm: *self,
+                value: pk.0,
             },
         )
     }
@@ -1576,7 +1578,7 @@ mod tests {
         let algorithm = Algorithm::FrodoKem640Shake;
         let other = Algorithm::EphemeralFrodoKem640Shake;
         let mut rng = chacha20::ChaCha8Rng::from_seed([7; 32]);
-        let (encryption_key, decryption_key) = algorithm.generate_keypair(&mut rng);
+        let (decryption_key, encryption_key) = algorithm.generate_keypair_from_rng(&mut rng);
 
         assert!(algorithm.encapsulate(&encryption_key, [], []).is_err());
         assert!(
@@ -1620,7 +1622,7 @@ mod tests {
         use shake::{ExtendableOutput, Shake128, Shake256, Update};
 
         let mut rng = chacha20::ChaCha8Rng::from_seed([1u8; 32]);
-        let (pk, sk) = alg.generate_keypair(&mut rng);
+        let (sk, pk) = alg.generate_keypair_from_rng(&mut rng);
         let params = alg.params();
 
         let mut mu = vec![0u8; params.message_length];
@@ -1670,7 +1672,7 @@ mod tests {
             fn $name() {
                 for &alg in Algorithm::enabled_algorithms() {
                     let mut rng = chacha20::ChaCha8Rng::from_seed([3u8; 32]);
-                    let (pk, sk) = alg.generate_keypair(&mut rng);
+                    let (sk, pk) = alg.generate_keypair_from_rng(&mut rng);
                     let (ct, ss) = alg.encapsulate_with_rng(&pk, &mut rng).unwrap();
 
                     let pk2: EncryptionKey = $de(&$ser(&pk).unwrap()).unwrap();
