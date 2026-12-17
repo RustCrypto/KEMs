@@ -67,34 +67,24 @@ eFrodoKEM is intended only for applications that guarantee a small number of
 ciphertexts per public key (for example, at most 2<sup>8</sup>). Prefer standard
 FrodoKEM unless that usage restriction is enforced by the application.
 
-When in doubt use the FrodoKEM algorithm variants.
-
 ## Expanding matrix A
 
-### NOTE on AES
+The parameter set determines whether matrix A is expanded with AES-128 or
+SHAKE128. Both use RustCrypto implementations by default. Enable
+`openssl-aes` or `openssl-shake` to use OpenSSL for the corresponding
+operation, or enable `openssl` for both.
 
-To speed up AES, there are a few options available:
-
-- `RUSTFLAGS="--cfg aes_armv8" cargo build --release` ensures that the ARMv8 AES instructions are used if available.
-- `frodo-kem = { version = "0.3", features = ["openssl"] }` uses the `openssl` crate for AES.
-
-By default, the `aes` feature auto-detects the best AES implementation for your platform
-for x86 and x86\_64,
-but not on ARMv8 where it defaults to the software implementation as of this writing.
-To enable the ARMv8 AES instructions, the `aes_armv8` feature is enabled in the `.cargo/config` file in this crate.
-
-Enabling openssl and aesni provides the fastest Aes algorithms.  
-
-openssl tends to be faster than the aes rust crate implementation by about 10-15% on Armv8.
-
-### NOTE on SHAKE
-Shake auto detects the best implementation for your platform or like AES you can enable `openssl` for it also.
-
-On Armv8, the rust shake implementation is faster than the openssl implementation by about 22-25%.
+```toml
+frodo-kem = { version = "0.2", features = ["openssl"] }
+```
 
 ## Serialization
 
-This crate has been tested against the following `serde` compatible formats:
+Typed decapsulation keys use the secret key generation seed for import and
+export. Store the parameter set with the seed to restore the keypair.
+
+The `dynamic` module retains the expanded private key format from v0.1.0.
+Its algorithm-tagged values have been tested with the following `serde` formats:
 
 - [x] serde_bare
 - [x] postcard
