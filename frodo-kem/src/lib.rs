@@ -6,15 +6,9 @@
     html_favicon_url = "https://raw.githubusercontent.com/RustCrypto/meta/master/logo.svg"
 )]
 #![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
     clippy::doc_markdown,
-    clippy::integer_division_remainder_used,
     clippy::missing_errors_doc,
-    clippy::trivially_copy_pass_by_ref,
-    clippy::undocumented_unsafe_blocks,
-    reason = "TODO"
+    reason = "TODO: fix Markdown and document errors in the public API"
 )]
 
 //! ## Usage

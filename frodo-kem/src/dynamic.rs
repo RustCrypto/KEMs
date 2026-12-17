@@ -692,6 +692,10 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
     }
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Keep helper methods consistent with the public methods taking &self"
+)]
 impl Algorithm {
     // These names are part of the human-readable serialization format
     // and appear in the headers of the reference test vectors.
