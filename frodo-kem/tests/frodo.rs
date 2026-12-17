@@ -1,6 +1,7 @@
 //! Official known-answer tests for the dynamic and typed `FrodoKEM` APIs.
 
-use frodo_kem::kem::{Decapsulate, Encapsulate, Kem, KeyExport};
+use frodo_kem::{Decapsulate, Encapsulate, FromSeed, Kem, KeyExport, KeyInit, Seed};
+use rand_core::Rng;
 
 mod rng;
 mod rsp_reader;
@@ -8,7 +9,7 @@ mod rsp_reader;
 use rng::AesCtrDrbg;
 use rsp_reader::RspReader;
 
-fn check_vectors<K: Kem<DecapsulationKey: Decapsulate>>(path: &str) {
+fn check_vectors<K: Kem<DecapsulationKey: Decapsulate + KeyInit + KeyExport>>(path: &str) {
     let rsp_reader = RspReader::new(path);
     let mut rng = AesCtrDrbg::default();
     let mut count = 0;
@@ -21,12 +22,23 @@ fn check_vectors<K: Kem<DecapsulationKey: Decapsulate>>(path: &str) {
         // the dynamic API for all 100 vectors.
         if count == 1 {
             rng.reseed(&rsp_data.seed);
+            // The vector seeds the DRBG. Its first output is the key seed.
+            let mut seed_rng = rng;
+            let mut seed = Seed::<K>::default();
+            seed_rng.fill_bytes(&mut seed);
+
             let (dk, ek) = K::generate_keypair_from_rng(&mut rng);
+            assert_eq!(dk.to_bytes(), seed);
             assert_eq!(ek.to_bytes().as_slice(), rsp_data.pk.as_ref());
             let (ct, ss) = ek.encapsulate_with_rng(&mut rng);
             assert_eq!(ct.as_slice(), rsp_data.ct.as_ref());
             assert_eq!(ss.as_slice(), rsp_data.ss.as_ref());
             assert_eq!(dk.decapsulate(&ct), ss);
+
+            let (restored_dk, restored_ek) = K::from_seed(&seed);
+            assert_eq!(restored_dk.to_bytes(), seed);
+            assert_eq!(restored_ek, ek);
+            assert_eq!(restored_dk.decapsulate(&ct), ss);
         }
 
         rng.reseed(&rsp_data.seed);
