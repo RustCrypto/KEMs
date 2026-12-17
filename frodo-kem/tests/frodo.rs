@@ -30,7 +30,7 @@ fn check_vectors<K: Kem<DecapsulationKey: Decapsulate>>(path: &str) {
         }
 
         rng.reseed(&rsp_data.seed);
-        let (pk, sk) = rsp_data.scheme.generate_keypair(&mut rng);
+        let (sk, pk) = rsp_data.scheme.generate_keypair_from_rng(&mut rng);
         assert_eq!(pk, rsp_data.pk);
         assert_eq!(sk, rsp_data.sk);
 
