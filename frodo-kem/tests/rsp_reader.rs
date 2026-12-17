@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 #![allow(clippy::unwrap_used, reason = "tests")]
 
-use frodo_kem::*;
+use frodo_kem::dynamic::{Algorithm, Ciphertext, DecryptionKey, EncryptionKey, SharedSecret};
 use hybrid_array::{Array, typenum::U48};
 use std::path::Path;
 use std::{
