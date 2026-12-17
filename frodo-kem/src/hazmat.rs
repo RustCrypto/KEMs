@@ -27,7 +27,14 @@
 //! [`FrodoKem640Aes`], [`FrodoKem976Aes`], and [`FrodoKem1344Aes`] for the FrodoKEM-AES algorithms.
 //! [`FrodoKem640Shake`], [`FrodoKem976Shake`], and [`FrodoKem1344Shake`] for the FrodoKEM-SHAKE algorithms.
 
-#![allow(unreachable_pub, clippy::unwrap_used)]
+#![cfg_attr(not(feature = "hazmat"), allow(unreachable_pub))]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::integer_division_remainder_used,
+    clippy::undocumented_unsafe_blocks,
+    reason = "TODO: review narrowing casts, integer division, and unsafe blocks"
+)]
 
 mod models;
 mod traits;
