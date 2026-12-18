@@ -7,7 +7,8 @@ use kem::{
     KeySizeUser, SharedKey, TryKeyInit,
 };
 use rand_core::{CryptoRng, TryCryptoRng};
-use zeroize::Zeroizing;
+#[cfg(feature = "zeroize")]
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 fn array_from_slice<U: ArraySize>(bytes: &[u8]) -> Array<u8, U> {
     let mut array = Array::default();
@@ -25,10 +26,20 @@ pub struct EncapsulationKey<K: KemSizes>(hazmat::EncryptionKey<K>);
 /// `Frodo.KeyGen`, in order `s || seedSE || z`. Keep this seed secret.
 /// Use [`crate::dynamic::DecryptionKey`] for expanded private keys.
 pub struct DecapsulationKey<K: KemSizes> {
-    seed: Zeroizing<Key<Self>>,
+    seed: Key<Self>,
     key: hazmat::DecryptionKey<K>,
     encapsulation_key: EncapsulationKey<K>,
 }
+
+#[cfg(feature = "zeroize")]
+impl<K: KemSizes> Drop for DecapsulationKey<K> {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+    }
+}
+
+#[cfg(feature = "zeroize")]
+impl<K: KemSizes> ZeroizeOnDrop for DecapsulationKey<K> {}
 
 impl<K: KemSizes> core::fmt::Debug for DecapsulationKey<K> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -72,7 +83,7 @@ impl<K: KemSizes> KeySizeUser for DecapsulationKey<K> {
 }
 
 impl<K: KemSizes> DecapsulationKey<K> {
-    fn expand(seed: Zeroizing<Key<Self>>) -> Self {
+    fn expand(seed: Key<Self>) -> Self {
         // The low-level generator clears its input. Expand a copy so the
         // original seed remains available for export.
         let mut randomness = seed.clone();
@@ -87,19 +98,19 @@ impl<K: KemSizes> DecapsulationKey<K> {
 
 impl<K: KemSizes> KeyInit for DecapsulationKey<K> {
     fn new(seed: &Key<Self>) -> Self {
-        Self::expand(Zeroizing::new(seed.clone()))
+        Self::expand(seed.clone())
     }
 }
 
 impl<K: KemSizes> KeyExport for DecapsulationKey<K> {
     fn to_bytes(&self) -> Key<Self> {
-        (*self.seed).clone()
+        self.seed.clone()
     }
 }
 
 impl<K: KemSizes> Generate for DecapsulationKey<K> {
     fn try_generate_from_rng<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self, R::Error> {
-        let mut seed = Zeroizing::new(Key::<Self>::default());
+        let mut seed = Key::<Self>::default();
         rng.try_fill_bytes(&mut seed)?;
         Ok(Self::expand(seed))
     }

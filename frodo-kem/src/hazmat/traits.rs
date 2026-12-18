@@ -8,6 +8,7 @@ use alloc::string::String;
 use ctutils::{Choice, CtEq, CtSelect};
 use rand_core::CryptoRng;
 use sha3::digest::{ExtendableOutput, ExtendableOutputReset, Update};
+#[cfg(feature = "zeroize")]
 use zeroize::Zeroize;
 
 /// Trait for implementing the FrodoKEM sampling algorithm
@@ -127,7 +128,8 @@ pub trait Kem: Params + Expanded + Sample {
     /// Generate a keypair from a seed.
     ///
     /// The seed is used as the randomness part of the keypair
-    /// and will be zeroized after the keypair is generated.
+    /// and will be zeroized after the keypair is generated
+    /// if the `zeroize` feature is enabled.
     fn generate_keypair_from_seed(
         &self,
         randomness: &mut [u8],
@@ -195,8 +197,11 @@ pub trait Kem: Params + Expanded + Sample {
         shake.finalize_xof_into(sk.hpk_mut());
         sk.public_key_mut().copy_from_slice(&pk.0);
 
-        bytes_se.zeroize();
-        randomness.zeroize();
+        #[cfg(feature = "zeroize")]
+        {
+            bytes_se.zeroize();
+            randomness.zeroize();
+        }
 
         (pk, sk)
     }
@@ -213,6 +218,7 @@ pub trait Kem: Params + Expanded + Sample {
         let mut mu = vec![0u8; Self::BYTES_MU + Self::BYTES_SALT];
         rng.fill_bytes(&mut mu);
         let res = self.encapsulate(public_key, &mu[..Self::BYTES_MU], &mu[Self::BYTES_MU..]);
+        #[cfg(feature = "zeroize")]
         mu.zeroize();
         res
     }
@@ -298,10 +304,13 @@ pub trait Kem: Params + Expanded + Sample {
         shake.update(&g2_out[Self::BYTES_SEED_SE..]);
         shake.finalize_xof_into(&mut ss.0);
 
-        matrix_v.zeroize();
-        sp.zeroize();
-        g2_in[Self::BYTES_PK_HASH..].zeroize();
-        g2_out.zeroize();
+        #[cfg(feature = "zeroize")]
+        {
+            matrix_v.zeroize();
+            sp.zeroize();
+            g2_in[Self::BYTES_PK_HASH..].zeroize();
+            g2_out.zeroize();
+        }
 
         (ct, ss)
     }
@@ -426,13 +435,16 @@ pub trait Kem: Params + Expanded + Sample {
         shake.update(ciphertext.0);
         shake.update(&fin_k);
         shake.finalize_xof_into(&mut ss.0);
-        fin_k.zeroize();
 
-        matrix_s.zeroize();
-        matrix_w.zeroize();
-        sp.zeroize();
-        g2_out.zeroize();
-        g2_in[Self::BYTES_PK_HASH..Self::BYTES_PK_HASH + Self::BYTES_MU].zeroize();
+        #[cfg(feature = "zeroize")]
+        {
+            fin_k.zeroize();
+            matrix_s.zeroize();
+            matrix_w.zeroize();
+            sp.zeroize();
+            g2_out.zeroize();
+            g2_in[Self::BYTES_PK_HASH..Self::BYTES_PK_HASH + Self::BYTES_MU].zeroize();
+        }
 
         ss
     }

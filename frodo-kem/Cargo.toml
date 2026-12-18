@@ -19,7 +19,8 @@ default = [
     "frodo",
     "efrodo",
     "serde",
-    "std"
+    "std",
+    "zeroize",
 ]
 getrandom = ["kem/getrandom"]
 hazmat = []
@@ -56,12 +57,13 @@ openssl-aes = ["dep:openssl-sys"]
 openssl-shake = ["dep:openssl-sys"]
 serde = ["std", "dep:hex", "dep:serde", "dep:serdect"]
 std = []
+zeroize = ["dep:zeroize", "hybrid-array/zeroize", "shake/zeroize"]
 
 [dependencies]
 aes = { version = "0.9", optional = true }
 ctutils = "0.4.5"
 hex = { version = "0.4", optional = true }
-hybrid-array = { version = "0.4.13", features = ["extra-sizes", "zeroize"] }
+hybrid-array = { version = "0.4.13", features = ["extra-sizes"] }
 kem = "0.3"
 openssl-sys = { version = "0.9.104", optional = true }
 rand_core = { version = "0.10", features = [] }
@@ -69,7 +71,7 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 serdect = { version = "0.4", optional = true }
 sha3 = "0.12"
 shake = "0.1"
-zeroize = "1"
+zeroize = { version = "1.8.1", optional = true, default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 aes = "0.9"
