@@ -265,14 +265,23 @@ where
 
 #[cfg(all(feature = "hazmat", feature = "alloc"))]
 impl<P: crate::param::KemParams> crate::EncapsulationKey<P> {
-    /// Returns the public polynomials of Aᵀ in row-major order, followed by t.
+    /// Returns the k × k public matrix A in row-major order (FIPS 203, Section 5.2).
     /// Coefficients are in increasing degree order, reduced modulo 3329.
-    pub fn encryption_polynomials(&self) -> impl Iterator<Item = [u16; 256]> + '_ {
-        let key = self.ek_pke();
-        (0..P::K::USIZE)
-            .flat_map(move |i| key.A_hat.0.iter().map(move |row| &row.0[i]))
-            .chain(key.t_hat.0.iter())
-            .map(|poly| poly.ntt_inverse().0.map(|x| x.0).into())
+    pub fn matrix_polynomials(&self) -> impl Iterator<Item = [u16; 256]> + '_ {
+        let rows = &self.ek_pke().A_hat.0;
+        rows.iter()
+            .flat_map(|row| row.0.iter())
+            .map(Self::coefficients)
+    }
+
+    /// Returns the k polynomials of the public vector t in index order (FIPS 203, Section 5.2).
+    /// Coefficients are in increasing degree order, reduced modulo 3329.
+    pub fn vector_polynomials(&self) -> impl Iterator<Item = [u16; 256]> + '_ {
+        self.ek_pke().t_hat.0.iter().map(Self::coefficients)
+    }
+
+    fn coefficients(poly: &crate::algebra::NttPolynomial) -> [u16; 256] {
+        poly.ntt_inverse().0.map(|x| x.0).into()
     }
 }
 
@@ -285,17 +294,19 @@ mod test {
 
     #[cfg(all(feature = "hazmat", feature = "alloc"))]
     #[test]
-    fn encryption_polynomials_are_transposed_then_t() {
+    fn public_polynomials_follow_key_order() {
         let dk = crate::DecapsulationKey::<MlKem512>::from_seed(crate::Seed::default());
         let ek = dk.encapsulation_key();
         let key = ek.ek_pke();
         let [a, b] = &key.A_hat.0.0;
         let [t0, t1] = &key.t_hat.0.0;
-        let expected = [&a.0[0], &b.0[0], &a.0[1], &b.0[1], t0, t1];
-        let actual = ek
-            .encryption_polynomials()
-            .map(|values| Polynomial::new(values.map(crate::algebra::Elem::new).into()).ntt());
-        assert!(actual.eq(expected.into_iter().cloned()));
+        let ntt = |values: [u16; 256]| {
+            Polynomial::new(values.map(crate::algebra::Elem::new).into()).ntt()
+        };
+        let matrix = ek.matrix_polynomials().map(ntt);
+        let vector = ek.vector_polynomials().map(ntt);
+        assert!(matrix.eq([&a.0[0], &a.0[1], &b.0[0], &b.0[1]].into_iter().cloned()));
+        assert!(vector.eq([t0, t1].into_iter().cloned()));
     }
 
     fn round_trip_test<P>()
