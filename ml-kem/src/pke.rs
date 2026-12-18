@@ -263,12 +263,40 @@ where
     }
 }
 
+#[cfg(all(feature = "hazmat", feature = "alloc"))]
+impl<P: crate::param::KemParams> crate::EncapsulationKey<P> {
+    /// Returns the public polynomials of Aᵀ in row-major order, followed by t.
+    /// Coefficients are in increasing degree order, reduced modulo 3329.
+    pub fn encryption_polynomials(&self) -> impl Iterator<Item = [u16; 256]> + '_ {
+        let key = self.ek_pke();
+        (0..P::K::USIZE)
+            .flat_map(move |i| key.A_hat.0.iter().map(move |row| &row.0[i]))
+            .chain(key.t_hat.0.iter())
+            .map(|poly| poly.ntt_inverse().0.map(|x| x.0).into())
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
     use crate::{MlKem512, MlKem768, MlKem1024};
     use ::kem::Generate;
     use getrandom::{SysRng, rand_core::UnwrapErr};
+
+    #[cfg(all(feature = "hazmat", feature = "alloc"))]
+    #[test]
+    fn encryption_polynomials_are_transposed_then_t() {
+        let dk = crate::DecapsulationKey::<MlKem512>::from_seed(crate::Seed::default());
+        let ek = dk.encapsulation_key();
+        let key = ek.ek_pke();
+        let [a, b] = &key.A_hat.0.0;
+        let [t0, t1] = &key.t_hat.0.0;
+        let expected = [&a.0[0], &b.0[0], &a.0[1], &b.0[1], t0, t1];
+        let actual = ek
+            .encryption_polynomials()
+            .map(|values| Polynomial::new(values.map(crate::algebra::Elem::new).into()).ntt());
+        assert!(actual.eq(expected.into_iter().cloned()));
+    }
 
     fn round_trip_test<P>()
     where
