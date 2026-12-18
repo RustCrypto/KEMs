@@ -66,6 +66,15 @@ pub trait ParameterSet: Default + Clone + Debug + PartialEq {
 
     /// The bit width of encoded integers in the `v` polynomial in a ciphertext
     type Dv: EncodingSize;
+
+    /// Selects the hash functions for this parameter set. Defaults to [`crate::Fips202`].
+    /// Each call must return a suite that produces the same outputs for the same inputs.
+    /// Replacing any function defines a different protocol, outside FIPS 203.
+    #[cfg(feature = "hazmat")]
+    #[must_use]
+    fn hash_suite() -> impl crate::HashSuite {
+        crate::Fips202
+    }
 }
 
 pub(crate) type EncodedUSize<P> =
@@ -77,6 +86,11 @@ type EncodedV<P> = Array<u8, EncodedVSize<P>>;
 
 /// Derived parameter relevant to K-PKE
 pub trait PkeParams: Kem<SharedKeySize = U32> + ParameterSet {
+    #[cfg(not(feature = "hazmat"))]
+    fn hash_suite() -> crate::crypto::Fips202 {
+        crate::crypto::Fips202
+    }
+
     type NttVectorSize: ArraySize;
     type EncryptionKeySize: ArraySize;
 
