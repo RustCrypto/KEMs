@@ -5,6 +5,7 @@ use crate::{Error, FrodoResult};
 use alloc::{boxed::Box, vec::Vec};
 use core::marker::PhantomData;
 use ctutils::CtEq;
+#[cfg(feature = "zeroize")]
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 macro_rules! from_slice_impl {
@@ -335,14 +336,17 @@ impl<P: Params> Default for DecryptionKey<P> {
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl<P: Params> Zeroize for DecryptionKey<P> {
     fn zeroize(&mut self) {
         self.0.zeroize();
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl<P: Params> ZeroizeOnDrop for DecryptionKey<P> {}
 
+#[cfg(feature = "zeroize")]
 impl<P: Params> Drop for DecryptionKey<P> {
     fn drop(&mut self) {
         self.zeroize();
@@ -512,14 +516,17 @@ impl<P: Params> Default for SharedSecret<P> {
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl<P: Params> Zeroize for SharedSecret<P> {
     fn zeroize(&mut self) {
         self.0.zeroize();
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl<P: Params> ZeroizeOnDrop for SharedSecret<P> {}
 
+#[cfg(feature = "zeroize")]
 impl<P: Params> Drop for SharedSecret<P> {
     fn drop(&mut self) {
         self.zeroize();
