@@ -38,6 +38,7 @@ pub struct Fips202;
 impl HashSuite for Fips202 {
     type Xof = Shake128Reader;
 
+    #[inline(always)]
     fn g(&self, inputs: &[&[u8]]) -> (B32, B32) {
         G(inputs)
     }
@@ -46,10 +47,12 @@ impl HashSuite for Fips202 {
         H(input)
     }
 
+    #[inline(always)]
     fn j(&self, inputs: &[&[u8]]) -> B32 {
         J(inputs)
     }
 
+    #[inline(always)]
     fn prf(&self, seed: &B32, nonce: u8, output: &mut [u8]) {
         let mut h = Shake256::default();
         h.update(seed);
