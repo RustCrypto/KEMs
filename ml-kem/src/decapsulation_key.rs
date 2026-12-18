@@ -1,6 +1,6 @@
 use crate::{
     B32, EncapsulationKey, Seed, SharedKey,
-    crypto::{G, J},
+    crypto::HashSuite,
     param::{DecapsulationKeySize, ExpandedDecapsulationKey, KemParams},
     pke::{DecryptionKey, EncryptionKey},
 };
@@ -187,8 +187,9 @@ where
 {
     fn decapsulate(&self, encapsulated_key: &Ciphertext<P>) -> SharedKey {
         let mp = self.dk_pke.decrypt(encapsulated_key);
-        let (Kp, rp) = G(&[&mp, &self.ek.h()]);
-        let Kbar = J(&[self.z.as_slice(), encapsulated_key.as_ref()]);
+        let hashes = P::hash_suite();
+        let (Kp, rp) = hashes.g(&[&mp, &self.ek.h()]);
+        let Kbar = hashes.j(&[self.z.as_slice(), encapsulated_key.as_ref()]);
         let cp = self.ek.ek_pke().encrypt(&mp, &rp);
         Kbar.ct_select(&Kp, cp.ct_eq(encapsulated_key))
     }
