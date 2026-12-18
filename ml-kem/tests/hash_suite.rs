@@ -6,6 +6,20 @@ use ml_kem::{
     MlKem512, ParameterSet, Seed,
 };
 
+#[test]
+fn cbd_uses_the_input_length_to_select_eta() {
+    for (len, first) in [(128, 1), (192, 3)] {
+        let mut bytes = vec![0; len];
+        bytes[0] = 0b111;
+        bytes[len - 1] = 0x80;
+        let mut expected = [0; 256];
+        expected[0] = first;
+        expected[255] = 3328;
+        assert_eq!(ml_kem::sample_poly_cbd(&bytes), Some(expected));
+    }
+    assert_eq!(ml_kem::sample_poly_cbd(&[0; 160]), None);
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
 struct Custom;
 
