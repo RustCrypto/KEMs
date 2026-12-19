@@ -1,9 +1,9 @@
 # Constant-time checks
 
-With the pinned nightly, the RustCrypto fork of `cargo-checkct` and BINSEC 0.11.3 installed, run this from the repository root.
+With the pinned nightly, `ctverify`, the RustCrypto fork of `cargo-checkct`, and BINSEC 0.11.3 installed, run this from the repository root.
 
 ```sh
-cargo checkct run --dir hqc-kem --checks control-flow,memory-access --timeout 10 --jobs 2
+cargo ctverify run --dir hqc-kem --checks control-flow,memory-access --timeout 10 --jobs 2
 ```
 
 The same seven checks run on AArch64, x86-64, RV32I, RV32IMAC, Cortex-M0, Cortex-M3 and Cortex-M4F.
@@ -26,6 +26,6 @@ Full KEM operations, the variable-time rejection fallback and instruction latenc
 
 ## Stable x86-64 release check
 
-On Linux with Rust 1.100.1 and Valgrind installed, run `bash hqc-kem/checkct/decoder-trace.sh` from the repository root. The job builds the normal optimized KAT test with the default features plus `kem` and `pkcs8`. Each run decapsulates the same HQC-128 ciphertext with one salt bit flipped, using the decapsulation keys from KATs 0, 1, 2 and 15. For this ciphertext the Reed-Solomon decoder flags one position with key 15 and none with keys 0, 1 and 2. This exercises both values of the error mask in `compute_error_values`.
+On Linux with Rust 1.100.1, `ctverify` from Git, and Valgrind installed, run `bash hqc-kem/checkct/decoder-trace.sh` from the repository root. The job builds the normal optimized KAT test with the default features plus `kem` and `pkcs8`. Each run decapsulates the same HQC-128 ciphertext with one salt bit flipped, using the decapsulation keys from KATs 0, 1, 2, and 15. For this ciphertext the Reed-Solomon decoder flags one position with key 15 and none with keys 0, 1, and 2. This exercises both values of the error mask in `compute_error_values`.
 
 Callgrind collects instruction execution counts only during concatenated decoding. The check compares counts at each executable address, including inlined field operations and decoder callees. A missing decoder profile or a difference between keys fails the job. This comparison covers those four keys and that ciphertext.
