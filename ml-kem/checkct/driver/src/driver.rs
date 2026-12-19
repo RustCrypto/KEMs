@@ -27,6 +27,33 @@ check_encapsulation!(encapsulate_deterministic, MlKem512, 800);
 check_encapsulation!(encapsulate_768, MlKem768, 1184);
 check_encapsulation!(encapsulate_1024, MlKem1024, 1568);
 
+// Both incremental steps with a secret message. The header and the key come from the same
+// concrete public key as above, so the key check in `encaps2` only compares public values.
+macro_rules! check_incremental_encapsulation {
+    ($name:ident, $kem:ident, $key_len:expr) => {
+        // TODO: enable on RISC-V once full encapsulation fits the analysis budget.
+        #[cfg(not(target_arch = "riscv32"))]
+        #[checkct]
+        pub fn $name() {
+            use ml_kem::{B32, EncapsulationKey};
+
+            // The generated BINSEC script references both RNG hooks.
+            black_box(PublicRng.next_u32());
+
+            let ek = EncapsulationKey::<ml_kem::$kem>::new(&[0u8; $key_len].into()).unwrap();
+            let mut m = B32::default();
+            PrivateRng.fill_bytes(&mut m);
+            let (c1, state, k) = ek.header().encaps1_deterministic(&m);
+            black_box((c1, k));
+            black_box(ek.encaps2(state).unwrap());
+        }
+    };
+}
+
+check_incremental_encapsulation!(encaps_incremental_512, MlKem512, 800);
+check_incremental_encapsulation!(encaps_incremental_768, MlKem768, 1184);
+check_incremental_encapsulation!(encaps_incremental_1024, MlKem1024, 1568);
+
 module_lattice::define_field!(KyberField, u16, u32, u64, 3329);
 module_lattice::define_field!(DilithiumField, u32, u64, u128, 8_380_417);
 

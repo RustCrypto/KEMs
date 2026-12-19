@@ -1,12 +1,12 @@
 use crate::B32;
 use crate::algebra::{
-    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, Vector, matrix_multiply, matrix_sample_ntt,
-    matrix_transpose_multiply, multiply_accumulate, ntt_vector_add, poly_add, poly_sub, prepare,
-    sample_poly_cbd, sample_poly_vec_cbd,
+    Ntt, NttInverse, NttMatrix, NttVector, Polynomial, PreparedNtt, Vector, matrix_multiply,
+    matrix_sample_ntt, matrix_transpose_multiply, multiply_accumulate, ntt_vector_add, poly_add,
+    poly_sub, prepare, sample_poly_cbd, sample_poly_vec_cbd,
 };
 use crate::compress::{compress_encode, decode_decompress};
 use crate::crypto::{G, PRF};
-use crate::param::{EncodedDecryptionKey, EncodedEncryptionKey, PkeParams};
+use crate::param::{EncodedDecryptionKey, EncodedEncryptionKey, EncodedU, EncodedV, PkeParams};
 use array::{
     Array,
     typenum::{U1, Unsigned},
@@ -185,25 +185,24 @@ where
         #[cfg(not(feature = "alloc"))]
         let A_hat = &matrix_sample_ntt::<P::K>(&self.rho, false);
 
-        let r = sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0);
-        let r_hat: NttVector<P::K> = r.ntt();
+        let r_hat = sample_r_hat::<P>(randomness);
         let r_hat = prepare(&r_hat);
 
         // Finish the vector half of the ciphertext before building the scalar half.
-        let ATr_hat = matrix_transpose_multiply(&A_hat.0, &r_hat);
-        let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8);
-        let c1 = P::Du::flatten(Array::from_fn(|i| {
-            let u = poly_add(&ATr_hat.0[i].ntt_inverse(), &e1.0[i]);
-            compress_encode::<P::Du>(&u)
-        }));
-
-        let tTr: Polynomial = multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse();
-        let prf_output = PRF::<P::Eta2>(randomness, 2 * P::K::U8);
-        let e2 = sample_poly_cbd::<P::Eta2>(&prf_output);
-        let mu = decode_decompress::<U1>(message);
-        let v = poly_add(&poly_add(&tTr, &e2), &mu);
-        let c2 = compress_encode::<P::Dv>(&v);
+        let c1 = encrypt_c1::<P>(A_hat, &r_hat, randomness);
+        let e2 = sample_e2::<P>(randomness);
+        let c2 = encrypt_c2::<P>(&self.t_hat, &r_hat, &e2, message);
         P::concat_ct(c1, c2)
+    }
+
+    /// The public vector `t_hat` of this encryption key.
+    pub(crate) fn t_hat(&self) -> &NttVector<P::K> {
+        &self.t_hat
+    }
+
+    /// The public seed `rho` from which `A_hat` is expanded.
+    pub(crate) fn rho(&self) -> &B32 {
+        &self.rho
     }
 
     /// Represent this encryption key as a byte array `(t_hat || rho)`
@@ -261,6 +260,50 @@ where
     }
 }
 
+/// Steps 9-12, 18 of Algorithm 14: `r = CBD_eta1(PRF(randomness, 0..k))`; returns `NTT(r)`.
+#[inline]
+pub(crate) fn sample_r_hat<P: PkeParams>(randomness: &B32) -> NttVector<P::K> {
+    sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0).ntt()
+}
+
+/// Steps 13-16, 19, 22 of Algorithm 14:
+/// `c1 = ByteEncode_du(Compress_du(NTT^-1(A_hat^T r_hat) + e1))`.
+#[inline]
+pub(crate) fn encrypt_c1<P: PkeParams>(
+    A_hat: &NttMatrix<P::K>,
+    r_hat: &Array<PreparedNtt, P::K>,
+    randomness: &B32,
+) -> EncodedU<P> {
+    let ATr_hat = matrix_transpose_multiply(&A_hat.0, r_hat);
+    let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8);
+    P::Du::flatten(Array::from_fn(|i| {
+        let u = poly_add(&ATr_hat.0[i].ntt_inverse(), &e1.0[i]);
+        compress_encode::<P::Du>(&u)
+    }))
+}
+
+/// Step 17 of Algorithm 14: `e2 = CBD_eta2(PRF(randomness, 2k))`.
+#[inline]
+pub(crate) fn sample_e2<P: PkeParams>(randomness: &B32) -> Polynomial {
+    let prf_output = PRF::<P::Eta2>(randomness, 2 * P::K::U8);
+    sample_poly_cbd::<P::Eta2>(&prf_output)
+}
+
+/// Steps 20, 21, 23 of Algorithm 14:
+/// `c2 = ByteEncode_dv(Compress_dv(NTT^-1(t_hat^T r_hat) + e2 + mu))`.
+#[inline]
+pub(crate) fn encrypt_c2<P: PkeParams>(
+    t_hat: &NttVector<P::K>,
+    r_hat: &Array<PreparedNtt, P::K>,
+    e2: &Polynomial,
+    message: &B32,
+) -> EncodedV<P> {
+    let tTr: Polynomial = multiply_accumulate(t_hat, r_hat).ntt_inverse();
+    let mu = decode_decompress::<U1>(message);
+    let v = poly_add(&poly_add(&tTr, e2), &mu);
+    compress_encode::<P::Dv>(&v)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -305,6 +348,31 @@ mod test {
         let ek_encoded = ek_original.to_bytes();
         let ek_decoded = EncryptionKey::from_bytes(&ek_encoded).unwrap();
         assert_eq!(ek_original, ek_decoded);
+    }
+
+    fn split_matches_encrypt_test<P>()
+    where
+        P: PkeParams,
+    {
+        let d = B32::from([1; 32]);
+        let message = B32::from([2; 32]);
+        let randomness = B32::from([3; 32]);
+        let (_, ek) = DecryptionKey::<P>::generate(&d);
+
+        let A_hat: NttMatrix<P::K> = matrix_sample_ntt(ek.rho(), false);
+        let r_hat = prepare(&sample_r_hat::<P>(&randomness));
+        let c1 = encrypt_c1::<P>(&A_hat, &r_hat, &randomness);
+        let e2 = sample_e2::<P>(&randomness);
+        let c2 = encrypt_c2::<P>(ek.t_hat(), &r_hat, &e2, &message);
+
+        assert_eq!(P::concat_ct(c1, c2), ek.encrypt(&message, &randomness));
+    }
+
+    #[test]
+    fn split_matches_encrypt() {
+        split_matches_encrypt_test::<MlKem512>();
+        split_matches_encrypt_test::<MlKem768>();
+        split_matches_encrypt_test::<MlKem1024>();
     }
 
     #[test]
