@@ -56,53 +56,37 @@ jobs:
       - run: cargo test
       - run: cargo test --all-features
 
-  checkct:
+  ctverify:
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    env:
-      CHECKCT_REV: 9d24b5e2c27d7c14f436d1f381d0f56f991ac60d
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Identify the runner image
-        run: echo "CHECKCT_IMAGE_OS=$ImageOS" >> "$GITHUB_ENV"
-      - name: Restore BINSEC from the ML-KEM checkct cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: RustCrypto/ctverify@master
         with:
-          # Keep the path and key in sync with the action pinned in ml-kem.yml.
-          fail-on-cache-miss: true
-          path: ~/.cargo-checkct-opam
-          key: cargo-checkct-binsec-${{ runner.os }}-${{ runner.arch }}-${{ env.CHECKCT_IMAGE_OS }}-ocaml-5.4.1-binsec-0.11.3-unisim-0.0.14
-      - name: Cache the pinned cargo-checkct executable
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/hqc-checkct/bin/cargo-checkct
-          key: hqc-cargo-checkct-${{ runner.os }}-${{ runner.arch }}-${{ env.CHECKCT_IMAGE_OS }}-${{ env.CHECKCT_REV }}
-      - name: Run cargo checkct
-        working-directory: hqc-kem/checkct
-        run: |
-          prefix="$HOME/.cache/hqc-checkct"
-          if [[ ! -x "$prefix/bin/cargo-checkct" ]]; then
-            (cd "$RUNNER_TEMP" && cargo +stable install --locked \
-              --git https://github.com/RustCrypto/cargo-checkct --rev "$CHECKCT_REV" --root "$prefix" cargo-checkct)
-          fi
-          rustup toolchain install
-          export OPAMROOT="$HOME/.cargo-checkct-opam"
-          export PATH="$prefix/bin:$OPAMROOT/checkct/bin:$PATH"
-          cargo checkct run --dir .. --checks control-flow,memory-access --timeout 10 --jobs 2
+          directory: hqc-kem
+          checks: control-flow,memory-access
+          timeout: 10
+          jobs: 2
+          require-binsec-cache: true
 
-  checkct-release:
+  ctverify-callgrind:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: RustCrypto/actions/cargo-cache@master
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
-      - name: Install Callgrind
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends valgrind libc6-dbg
+      - uses: RustCrypto/ctverify@master
+        with:
+          backend: callgrind
+          directory: hqc-kem
+          setup-only: true
       - name: Compare release decoder instruction counts
         run: bash checkct/decoder-trace.sh
 

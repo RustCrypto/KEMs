@@ -99,14 +99,17 @@ jobs:
       - name: Check the 16 KiB stack budget
         run: tests/stack/check.sh ${{ matrix.target }}
 
-  checkct:
+  ctverify:
     needs: set-msrv
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - uses: Ledger-Donjon/cargo-checkct@85271e5ce9eab9ba895c62c8b5d4129810a635a0
+      - uses: RustCrypto/ctverify@master
         with:
           directory: ml-kem
+          checks: control-flow,memory-access
           timeout: 120
           jobs: 1
       - name: Check Cortex-M3 Montgomery arithmetic
