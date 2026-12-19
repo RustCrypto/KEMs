@@ -1,6 +1,10 @@
-use crate::{B32, crypto::PrfOutput, param::CbdSamplingSize};
+use crate::{
+    B32,
+    crypto::{Fips202, HashSuite, PrfOutput, prf_output},
+    param::CbdSamplingSize,
+};
 use array::{Array, ArraySize, typenum::U1};
-use module_lattice::{Field, MultiplyNtt};
+use module_lattice::{Field, MultiplyNtt, Truncate};
 use sha3::digest::XofReader;
 
 mod montgomery;
@@ -77,8 +81,21 @@ fn rej_uniform(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
     n
 }
 
-pub(crate) fn matrix_sample_ntt<K: ArraySize>(rho: &B32, transpose: bool) -> NttMatrix<K> {
-    parallel::matrix_sample_ntt(rho, transpose)
+// The parallel samplers build SHAKE states directly. Only the built-in suite can use them.
+fn is_fips202<S: HashSuite>(_: &S) -> bool {
+    use core::any::TypeId;
+    TypeId::of::<S>() == TypeId::of::<Fips202>()
+}
+
+pub(crate) fn matrix_sample_ntt<K: ArraySize>(hashes: &impl HashSuite, rho: &B32) -> NttMatrix<K> {
+    if is_fips202(hashes) {
+        return parallel::matrix_sample_ntt(rho, false);
+    }
+    NttMatrix::new(Array::from_fn(|i| {
+        NttVector::new(Array::from_fn(|j| {
+            sample_ntt(&mut hashes.xof(rho, Truncate::truncate(j), Truncate::truncate(i)))
+        }))
+    }))
 }
 
 /// Algorithm 8: `SamplePolyCBD_eta(B)`
@@ -115,12 +132,22 @@ where
     Polynomial::new(montgomery::canonicalize(&f))
 }
 
-pub(crate) fn sample_poly_vec_cbd<Eta, K>(sigma: &B32, start_n: u8) -> Vector<K>
+pub(crate) fn sample_poly_vec_cbd<Eta, K>(
+    hashes: &impl HashSuite,
+    sigma: &B32,
+    start_n: u8,
+) -> Vector<K>
 where
     Eta: CbdSamplingSize,
     K: ArraySize,
 {
-    parallel::sample_poly_vec_cbd::<Eta, K>(sigma, start_n)
+    if is_fips202(hashes) {
+        return parallel::sample_poly_vec_cbd::<Eta, K>(sigma, start_n);
+    }
+    Vector::new(Array::from_fn(|i| {
+        let offset: u8 = Truncate::truncate(i);
+        sample_poly_cbd::<Eta>(&prf_output::<Eta>(hashes, sigma, start_n + offset))
+    }))
 }
 
 /// Algorithm 6: `ByteDecode_12` on the 384 bytes of one polynomial, written to `out`.
@@ -333,9 +360,9 @@ mod test {
     #[test]
     fn matrix_transpose_multiply() {
         let rho = B32::from([7; 32]);
-        let a: NttMatrix<U3> = super::matrix_sample_ntt(&rho, false);
+        let a: NttMatrix<U3> = super::matrix_sample_ntt(&super::Fips202, &rho);
         let v: NttVector<U3> =
-            super::matrix_sample_ntt::<U3>(&B32::from([8; 32]), false).0[0].clone();
+            super::matrix_sample_ntt::<U3>(&super::Fips202, &B32::from([8; 32])).0[0].clone();
         let v = super::prepare(&v);
         assert_eq!(
             super::matrix_transpose_multiply(&a.0, &v),
@@ -343,7 +370,7 @@ mod test {
         );
         assert_eq!(
             super::matrix_transpose_multiply(&a.0, &v),
-            super::matrix_multiply(&super::matrix_sample_ntt::<U3>(&rho, true).0, &v)
+            super::matrix_multiply(&super::parallel::matrix_sample_ntt::<U3>(&rho, true).0, &v)
         );
     }
 

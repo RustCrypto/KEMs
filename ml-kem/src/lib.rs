@@ -48,6 +48,7 @@
 mod algebra;
 
 /// Section 4.1. Cryptographic Functions
+#[cfg_attr(not(feature = "hazmat"), allow(unreachable_pub))]
 mod crypto;
 
 /// Section 4.2.1. Conversion and Compression Algorithms, Compression and decompression
@@ -69,6 +70,8 @@ mod param;
 pub mod pkcs8;
 
 pub use array::{self, ArraySize};
+#[cfg(feature = "hazmat")]
+pub use crypto::{Fips202, HashSuite};
 pub use decapsulation_key::DecapsulationKey;
 #[allow(deprecated)]
 pub use decapsulation_key::ExpandedKeyEncoding;
@@ -81,6 +84,8 @@ pub use ml_kem_512::MlKem512;
 pub use ml_kem_768::MlKem768;
 pub use ml_kem_1024::MlKem1024;
 pub use param::{ExpandedDecapsulationKey, ParameterSet};
+#[cfg(feature = "hazmat")]
+pub use shake::XofReader;
 
 use array::{
     Array,
@@ -90,6 +95,20 @@ use core::fmt::Debug;
 
 /// A 32-byte array, defined here for brevity because it is used several times
 pub type B32 = Array<u8, U32>;
+
+/// Sample a polynomial from 128 (η = 2) or 192 (η = 3) PRF bytes using FIPS 203 Algorithm 8.
+/// Coefficients are in increasing degree order, reduced modulo 3329.
+/// Returns `None` for other lengths. Treat the coefficients as secret if the input is secret.
+#[cfg(feature = "hazmat")]
+#[must_use]
+pub fn sample_poly_cbd(bytes: &[u8]) -> Option<[u16; 256]> {
+    let poly = match bytes.len() {
+        128 => algebra::sample_poly_cbd::<U2>(bytes.try_into().ok()?),
+        192 => algebra::sample_poly_cbd::<U3>(bytes.try_into().ok()?),
+        _ => return None,
+    };
+    Some(poly.0.map(|x| x.0).into())
+}
 
 /// ML-KEM seeds are decapsulation (private) keys, which are consistently 64-bytes across all
 /// security levels, and are the preferred serialization for representing such keys.
