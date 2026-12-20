@@ -119,7 +119,6 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 name = "ml-kem"
 version = "0.3.8"
 dependencies = [
- "cpufeatures",
  "hybrid-array",
  "keccak",
  "kem",
@@ -133,6 +132,7 @@ dependencies = [
 name = "module-lattice"
 version = "0.2.7"
 dependencies = [
+ "cpufeatures",
  "ctutils",
  "hybrid-array",
  "num-traits",

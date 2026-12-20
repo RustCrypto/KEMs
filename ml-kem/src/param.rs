@@ -117,7 +117,7 @@ where
     #[inline(never)]
     fn decode_u12(v: &EncodedNttVector<Self>) -> NttVector<Self::K> {
         let mut out = NttVector::<Self::K>::default();
-        for (polynomial, bytes) in out.0.iter_mut().zip(v.chunks_exact(384)) {
+        for (polynomial, bytes) in out.0.iter_mut().zip(v.as_chunks::<384>().0) {
             byte_decode_12(bytes, polynomial);
         }
         out

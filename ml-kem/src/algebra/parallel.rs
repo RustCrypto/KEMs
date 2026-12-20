@@ -46,7 +46,12 @@ impl<B: Backend, const RATE: usize> Shake<B, RATE> {
 
         Array::from_fn(|lane| {
             let mut block = [0u8; RATE];
-            for (word, lane) in block.chunks_exact_mut(8).zip(&self.states[lane]) {
+            for (word, lane) in block
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(&self.states[lane])
+            {
                 word.copy_from_slice(&lane.to_le_bytes());
             }
             block

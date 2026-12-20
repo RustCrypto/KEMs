@@ -3,97 +3,80 @@
 //! Twiddle factors are plain residues, and a product with one takes three instructions
 //! (Becker, Hwang, Kannwischer, Yang and Yang, "Neon NTT", ePrint 2021/986).
 
-use super::{Q, canonicalize};
-use crate::algebra::{Elem, NttPolynomial, ZETA_POW_BITREV};
+use super::{Elem, NttPolynomial, POWERS, Q, canonicalize};
 use array::{Array, typenum::U256};
-use core::arch::aarch64::{
-    int16x8_t, vaddq_s16, vdupq_n_s16, vld1q_s16, vmlsq_s16, vmulq_s16, vqdmulhq_s16,
-    vqrdmulhq_s16, vreinterpretq_s16_s32, vreinterpretq_s16_s64, vreinterpretq_s32_s16,
-    vreinterpretq_s64_s16, vrshrq_n_s16, vsubq_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s32, vtrn2q_s64,
+use core::arch::aarch64::{int16x8_t, vdupq_n_s16, vmlsq_s16, vqdmulhq_s16, vrshrq_n_s16};
+use module_lattice::simd::{
+    RoundedFactor16,
+    neon::{
+        self as simd, butterfly16 as butterfly, multiply16 as multiply,
+        swap_halves16 as swap_halves, swap_pairs16 as swap_pairs,
+    },
 };
+
+#[cfg(test)]
+use core::arch::aarch64::vld1q_s16;
 
 /// Coefficients in vectors of eight.
 type Vectors = [int16x8_t; 32];
 
-/// A factor `b` in `[-(q-1)/2, (q-1)/2]` and `round(b * 2^15 / q)`.
-#[derive(Clone, Copy)]
-struct Factor {
-    plain: i16,
-    twisted: i16,
-}
+type Factor = RoundedFactor16<3329>;
+type VectorFactor = simd::Factor16<3329>;
+type Factors = simd::Factors16<3329>;
 
-impl Factor {
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "both values are below 2^14"
-    )]
-    #[allow(clippy::integer_division_remainder_used, reason = "constant")]
-    const fn new(residue: u16) -> Self {
-        let q = Q as i32;
-        let plain = if residue as i32 > (q - 1) / 2 {
-            residue as i32 - q
-        } else {
-            residue as i32
-        };
-        Self {
-            plain: plain as i16,
-            twisted: ((2 * plain * (1 << 15) + q).div_euclid(2 * q)) as i16,
-        }
-    }
-}
-
-/// `ZETA_POW_BITREV` as factors.
-const ZETAS: [Factor; 128] = {
-    let mut out = [Factor::new(0); 128];
-    let mut i = 0;
-    while i < 128 {
-        out[i] = Factor::new(ZETA_POW_BITREV[i].0);
-        i += 1;
-    }
-    out
-};
-
-/// `128^-1 mod q`, the final scaling of `NTT^-1`.
-const INV_NTT_SCALE: Factor = Factor::new(3303);
-
-/// Factors of a layer shorter than a vector, for one pair of vectors each.
+/// Factors for the short layers in their lane order.
 struct Lanes {
-    plain: [[i16; 8]; 16],
-    twisted: [[i16; 8]; 16],
+    factors: [Factors; 16],
 }
 
 impl Lanes {
-    /// Takes the factors from `first` on, upwards or downwards, each for `repeat` lanes.
     #[allow(clippy::integer_division_remainder_used, reason = "constant")]
-    const fn new(first: usize, repeat: usize, descending: bool) -> Self {
+    const fn new(table: &[Factor], first: usize, repeat: usize, inverse: bool) -> Self {
+        assert!(8 % repeat == 0);
         let mut out = Self {
-            plain: [[0; 8]; 16],
-            twisted: [[0; 8]; 16],
+            factors: [const { Factors::new([Factor::from_residue(0); 8]) }; 16],
         };
         let mut pair = 0;
         while pair < 16 {
+            let mut factors = [Factor::from_residue(0); 8];
             let mut lane = 0;
             while lane < 8 {
-                let offset = pair * (8 / repeat) + lane / repeat;
-                let zeta = ZETAS[if descending {
+                let offset = (pair * 8 + lane) / repeat;
+                factors[lane] = table[if inverse {
                     first - offset
                 } else {
                     first + offset
                 }];
-                out.plain[pair][lane] = zeta.plain;
-                out.twisted[pair][lane] = zeta.twisted;
                 lane += 1;
             }
+            out.factors[pair] = Factors::new(factors);
             pair += 1;
         }
         out
     }
 }
 
-const NTT_LEN_4: Lanes = Lanes::new(32, 4, false);
-const NTT_LEN_2: Lanes = Lanes::new(64, 2, false);
-const NTT_INVERSE_LEN_2: Lanes = Lanes::new(127, 2, true);
-const NTT_INVERSE_LEN_4: Lanes = Lanes::new(63, 4, true);
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "canonical residues modulo 3329"
+)]
+const ZETAS: [Factor; 128] = {
+    let mut out = [Factor::from_residue(0); 128];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = Factor::from_residue(POWERS[i] as u16);
+        i += 1;
+    }
+    out
+};
+
+/// `128^-1 mod q`, the final scaling of `NTT^-1`.
+const INV_NTT_SCALE: Factor = Factor::from_residue(3303);
+
+const NTT_LEN_4: Lanes = Lanes::new(&ZETAS, 32, 4, false);
+const NTT_LEN_2: Lanes = Lanes::new(&ZETAS, 64, 2, false);
+const NTT_INVERSE_LEN_2: Lanes = Lanes::new(&ZETAS, 127, 2, true);
+const NTT_INVERSE_LEN_4: Lanes = Lanes::new(&ZETAS, 63, 4, true);
 
 #[allow(unsafe_code, reason = "reinterprets plain data")]
 #[allow(clippy::cast_possible_wrap, reason = "the value is below q")]
@@ -110,20 +93,13 @@ fn store(v: Vectors) -> [i16; 256] {
     unsafe { core::mem::transmute(v) }
 }
 
+#[cfg(test)]
 #[allow(unsafe_code, reason = "loads from a reference")]
 #[inline]
 #[target_feature(enable = "neon")]
 fn lanes(values: &[i16; 8]) -> int16x8_t {
     // SAFETY: the reference is valid for eight values.
     unsafe { vld1q_s16(values.as_ptr()) }
-}
-
-/// `a * b mod q` in `(-q, q)`, for every `a`.
-#[inline]
-#[target_feature(enable = "neon")]
-fn multiply(a: int16x8_t, plain: int16x8_t, twisted: int16x8_t) -> int16x8_t {
-    let quotient = vqrdmulhq_s16(a, twisted);
-    vmlsq_s16(vmulq_s16(a, plain), quotient, vdupq_n_s16(Q))
 }
 
 /// `a mod q` in `[-(q-1)/2, (q-1)/2]`.
@@ -134,51 +110,11 @@ fn reduce(a: int16x8_t) -> int16x8_t {
     vmlsq_s16(a, quotient, vdupq_n_s16(Q))
 }
 
-/// `(a + b * zeta, a - b * zeta)`. Values grow by less than `q`.
+/// `(a + b, (b - a) * zeta)`. The sum at most doubles.
 #[inline]
 #[target_feature(enable = "neon")]
-fn butterfly(
-    a: int16x8_t,
-    b: int16x8_t,
-    plain: int16x8_t,
-    twisted: int16x8_t,
-) -> (int16x8_t, int16x8_t) {
-    let t = multiply(b, plain, twisted);
-    (vaddq_s16(a, t), vsubq_s16(a, t))
-}
-
-/// `(a + b, (b - a) * zeta)`. The sum at most doubles, and the product is in `(-q, q)`.
-#[inline]
-#[target_feature(enable = "neon")]
-fn inverse_butterfly(
-    a: int16x8_t,
-    b: int16x8_t,
-    plain: int16x8_t,
-    twisted: int16x8_t,
-) -> (int16x8_t, int16x8_t) {
-    (vaddq_s16(a, b), multiply(vsubq_s16(b, a), plain, twisted))
-}
-
-/// Swaps the high half of `a` with the low half of `b`. Its own inverse.
-#[inline]
-#[target_feature(enable = "neon")]
-fn swap_halves(a: int16x8_t, b: int16x8_t) -> (int16x8_t, int16x8_t) {
-    let (a, b) = (vreinterpretq_s64_s16(a), vreinterpretq_s64_s16(b));
-    (
-        vreinterpretq_s16_s64(vtrn1q_s64(a, b)),
-        vreinterpretq_s16_s64(vtrn2q_s64(a, b)),
-    )
-}
-
-/// Swaps the odd pairs of `a` with the even pairs of `b`. Its own inverse.
-#[inline]
-#[target_feature(enable = "neon")]
-fn swap_pairs(a: int16x8_t, b: int16x8_t) -> (int16x8_t, int16x8_t) {
-    let (a, b) = (vreinterpretq_s32_s16(a), vreinterpretq_s32_s16(b));
-    (
-        vreinterpretq_s16_s32(vtrn1q_s32(a, b)),
-        vreinterpretq_s16_s32(vtrn2q_s32(a, b)),
-    )
+fn inverse_butterfly(a: int16x8_t, b: int16x8_t, zeta: VectorFactor) -> (int16x8_t, int16x8_t) {
+    simd::inverse_butterfly16::<3329, true>(a, b, zeta)
 }
 
 /// One NTT layer of blocks of `2 * WIDTH` vectors.
@@ -191,7 +127,7 @@ fn ntt_layer<const WIDTH: usize>(v: &mut Vectors, k: &mut usize) {
 
         let (lo, hi) = block.split_at_mut(WIDTH);
         for (a, b) in lo.iter_mut().zip(hi) {
-            (*a, *b) = butterfly(*a, *b, vdupq_n_s16(zeta.plain), vdupq_n_s16(zeta.twisted));
+            (*a, *b) = butterfly(*a, *b, VectorFactor::splat(zeta));
         }
     }
 }
@@ -206,8 +142,7 @@ fn ntt_inverse_layer<const WIDTH: usize>(v: &mut Vectors, k: &mut usize) {
 
         let (lo, hi) = block.split_at_mut(WIDTH);
         for (a, b) in lo.iter_mut().zip(hi) {
-            (*a, *b) =
-                inverse_butterfly(*a, *b, vdupq_n_s16(zeta.plain), vdupq_n_s16(zeta.twisted));
+            (*a, *b) = inverse_butterfly(*a, *b, VectorFactor::splat(zeta));
         }
     }
 }
@@ -233,12 +168,12 @@ fn ntt_neon(input: &Array<Elem, U256>) -> NttPolynomial {
 
     for (i, pair) in v.chunks_exact_mut(2).enumerate() {
         let (a, b) = swap_halves(pair[0], pair[1]);
-        let zeta = (lanes(&NTT_LEN_4.plain[i]), lanes(&NTT_LEN_4.twisted[i]));
-        let (a, b) = butterfly(a, b, zeta.0, zeta.1);
+        let zeta = NTT_LEN_4.factors[i].load();
+        let (a, b) = butterfly(a, b, zeta);
 
         let (a, b) = swap_pairs(a, b);
-        let zeta = (lanes(&NTT_LEN_2.plain[i]), lanes(&NTT_LEN_2.twisted[i]));
-        let (a, b) = butterfly(a, b, zeta.0, zeta.1);
+        let zeta = NTT_LEN_2.factors[i].load();
+        let (a, b) = butterfly(a, b, zeta);
 
         let (a, b) = swap_pairs(a, b);
         (pair[0], pair[1]) = swap_halves(a, b);
@@ -265,18 +200,12 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     for (i, pair) in v.chunks_exact_mut(2).enumerate() {
         let (a, b) = swap_halves(pair[0], pair[1]);
         let (a, b) = swap_pairs(a, b);
-        let zeta = (
-            lanes(&NTT_INVERSE_LEN_2.plain[i]),
-            lanes(&NTT_INVERSE_LEN_2.twisted[i]),
-        );
-        let (a, b) = inverse_butterfly(a, b, zeta.0, zeta.1);
+        let zeta = NTT_INVERSE_LEN_2.factors[i].load();
+        let (a, b) = inverse_butterfly(a, b, zeta);
 
         let (a, b) = swap_pairs(a, b);
-        let zeta = (
-            lanes(&NTT_INVERSE_LEN_4.plain[i]),
-            lanes(&NTT_INVERSE_LEN_4.twisted[i]),
-        );
-        let (a, b) = inverse_butterfly(a, b, zeta.0, zeta.1);
+        let zeta = NTT_INVERSE_LEN_4.factors[i].load();
+        let (a, b) = inverse_butterfly(a, b, zeta);
 
         (pair[0], pair[1]) = swap_halves(a, b);
     }
@@ -292,12 +221,9 @@ fn ntt_inverse_neon(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     ntt_inverse_layer::<8>(&mut v, &mut k);
     ntt_inverse_layer::<16>(&mut v, &mut k);
 
-    let scale = (
-        vdupq_n_s16(INV_NTT_SCALE.plain),
-        vdupq_n_s16(INV_NTT_SCALE.twisted),
-    );
+    let scale = VectorFactor::splat(INV_NTT_SCALE);
     for x in &mut v {
-        *x = multiply(*x, scale.0, scale.1);
+        *x = multiply(*x, scale);
     }
     canonicalize(&store(v))
 }
@@ -332,18 +258,15 @@ mod tests {
         for factor in ZETAS.iter().chain([&INV_NTT_SCALE]) {
             // SAFETY: this module is compiled only with NEON in the target features.
             unsafe {
-                each_lane(
-                    &|a| multiply(a, vdupq_n_s16(factor.plain), vdupq_n_s16(factor.twisted)),
-                    &|a, r| {
-                        assert!(r.abs() < Q, "a = {a}");
-                        let product = i64::from(a) * i64::from(factor.plain);
-                        assert_eq!(
-                            i64::from(r).rem_euclid(i64::from(Q)),
-                            product.rem_euclid(i64::from(Q)),
-                            "a = {a}"
-                        );
-                    },
-                );
+                each_lane(&|a| multiply(a, VectorFactor::splat(*factor)), &|a, r| {
+                    assert!(r.abs() < Q, "a = {a}");
+                    let product = i64::from(a) * i64::from(factor.value());
+                    assert_eq!(
+                        i64::from(r).rem_euclid(i64::from(Q)),
+                        product.rem_euclid(i64::from(Q)),
+                        "a = {a}"
+                    );
+                });
             }
         }
     }

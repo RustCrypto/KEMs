@@ -1,10 +1,17 @@
-//! ML-KEM on the shared `module-lattice` Montgomery kernels, plus the FIPS 203 base-case multiply.
+//! ML-KEM's seven-layer NTT and quadratic products (FIPS 203, Algorithms 9-12).
+//!
+//! The NTT splits `X^256 + 1` into 128 quadratic factors. Each consecutive pair
+//! of coordinates represents the constant and linear terms modulo one factor.
+//! Use [`prepare`] to reuse a transformed vector across several products.
 
-use super::{BaseField, Elem, GAMMA, NttPolynomial, NttVector};
-use array::{Array, ArraySize, typenum::U256};
+use super::{BaseField, Elem, NttPolynomial, NttVector, Polynomial};
+use array::{
+    Array, ArraySize,
+    typenum::{U1, U256},
+};
 use module_lattice::{
-    Field,
-    montgomery::{self, Lane, MontgomeryField, Params},
+    Field, MultiplyNtt,
+    montgomery::{self, Lane, MontgomeryField, Params, canonicalize},
 };
 
 #[cfg(any(
@@ -16,8 +23,6 @@ use module_lattice::{
     ))
 ))]
 use module_lattice::montgomery::Zetas;
-
-pub(super) use module_lattice::montgomery::{add, canonicalize, sub};
 
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
@@ -32,13 +37,30 @@ mod avx2;
 ))]
 mod neon;
 
-// TODO: remove `target_feature = "sse2"` after the compiler is improved, see:
-// https://github.com/rust-lang/rust/issues/160301
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     target_feature = "sse2"
 ))]
 cpufeatures::new!(avx2_cpuid, "avx2");
+
+impl module_lattice::ntt::NttField for BaseField {
+    #[inline]
+    fn forward(f: &Polynomial) -> NttPolynomial {
+        ntt(&f.0)
+    }
+
+    #[inline]
+    fn inverse(f: &NttPolynomial) -> Polynomial {
+        Polynomial::new(ntt_inverse(&f.0))
+    }
+}
+
+impl MultiplyNtt for BaseField {
+    fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
+        let lhs = NttVector::<U1>::new(Array([lhs.clone()]));
+        multiply_accumulate(&lhs, &Array([PreparedNtt::new(rhs)]))
+    }
+}
 
 impl MontgomeryField for BaseField {
     type Lane = i16;
@@ -64,6 +86,25 @@ const R2: i16 = BaseField::MONTGOMERY.r2();
     ))
 ))]
 const ZETAS: Zetas<i16, 128> = Zetas::<i16, 128>::new(BaseField::MONTGOMERY, 17);
+
+/// The first table in FIPS 203, Appendix A, in ordinary representation.
+const POWERS: [u64; 128] = montgomery::powers(BaseField::QLL, 17);
+
+/// In factor `i`, reduce `X^2` to `gamma = 17^(2 BitRev_7(i) + 1)`.
+/// Squaring the corresponding root doubles the exponent. Multiplying by
+/// 17 adds one, giving the second table of FIPS 203, Appendix A.
+#[allow(clippy::cast_possible_truncation, reason = "residues are below 3329")]
+#[allow(clippy::integer_division_remainder_used, reason = "constant")]
+const GAMMA: [Elem; 128] = {
+    let mut gamma = [Elem::new(0); 128];
+    let mut i = 0;
+    while i < 128 {
+        let g = (POWERS[i] * POWERS[i] * 17) % BaseField::QLL;
+        gamma[i] = Elem::new(g as u16);
+        i += 1;
+    }
+    gamma
+};
 
 /// Maps `[0, q)` to `[-(q-1)/2, (q-1)/2]`.
 #[allow(clippy::cast_possible_truncation, reason = "the value is below q")]
@@ -121,7 +162,7 @@ fn barrett_reduce(a: i16) -> i16 {
 }
 
 /// Algorithm 9: `NTT`.
-pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
+fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
     #[cfg(all(
         any(target_arch = "x86", target_arch = "x86_64"),
         target_feature = "sse2"
@@ -148,7 +189,7 @@ pub(super) fn ntt(input: &Array<Elem, U256>) -> NttPolynomial {
 }
 
 /// Algorithm 10: `NTT^-1`.
-pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
+fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     #[cfg(all(
         any(target_arch = "x86", target_arch = "x86_64"),
         target_feature = "sse2"
@@ -174,8 +215,11 @@ pub(super) fn ntt_inverse(input: &Array<Elem, U256>) -> Array<Elem, U256> {
     montgomery::ntt_inverse(input, &ZETAS)
 }
 
-/// Right operand of Algorithm 11 as `b0 * R`, `b1 * R` and `b1 * gamma * R`, computed once and
-/// reused across matrix rows.
+/// A right operand for FIPS 203, Algorithm 11, computed once by [`prepare`].
+///
+/// For each pair `b0 + b1 X`, store `b0 R`, `b1 R`, and `b1 gamma R` modulo
+/// `q`, where `R = 2^16` and `X^2 = gamma` in that factor. This folds the
+/// reduction of the quadratic term into the prepared operand.
 #[derive(Clone)]
 pub(crate) struct PreparedNtt {
     b0: [i16; 128],
@@ -183,8 +227,14 @@ pub(crate) struct PreparedNtt {
     b1_gamma: [i16; 128],
 }
 
+impl core::fmt::Debug for PreparedNtt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PreparedNtt").finish_non_exhaustive()
+    }
+}
+
 impl PreparedNtt {
-    pub(crate) fn new(b: &NttPolynomial) -> Self {
+    fn new(b: &NttPolynomial) -> Self {
         #[cfg(all(
             any(target_arch = "x86", target_arch = "x86_64"),
             target_feature = "sse2"
@@ -226,13 +276,18 @@ impl PreparedNtt {
     }
 }
 
+/// Prepare a vector of NTT polynomials for use as a right operand in products.
+#[must_use]
 pub(crate) fn prepare<K: ArraySize>(v: &NttVector<K>) -> Array<PreparedNtt, K> {
     Array::from_fn(|i| PreparedNtt::new(&v.0[i]))
 }
 
-/// Algorithms 11 and 12 summed over a vector: `sum_j a[j] * b[j]`.
+/// Compute the dot product `sum_j a[j] * b[j]` using FIPS 203, Algorithms 11 and 12.
 ///
-/// One reduction per coefficient: with `K <= 4` the `i32` sum stays below `8 q^2 < q * 2^15`.
+/// Each output sums two products per pair. For canonical inputs and
+/// `K <= 4`, the magnitude stays below `8 q^2 < q * 2^15`, so one final
+/// Montgomery reduction suffices. Larger dimensions fail at compile time.
+#[must_use]
 pub(crate) fn multiply_accumulate<K: ArraySize>(
     a: &NttVector<K>,
     b: &Array<PreparedNtt, K>,
@@ -292,7 +347,9 @@ fn accumulate_inner<'a>(
     NttPolynomial::new(canonicalize(&out))
 }
 
-/// `A * v`, for `A` given by rows.
+/// Compute `A * v` for a matrix given by rows and a [prepared](prepare) vector.
+/// The dimension bound of [`multiply_accumulate`] applies.
+#[must_use]
 pub(crate) fn matrix_multiply<K: ArraySize>(
     rows: &Array<NttVector<K>, K>,
     v: &Array<PreparedNtt, K>,
@@ -300,7 +357,9 @@ pub(crate) fn matrix_multiply<K: ArraySize>(
     NttVector::new(Array::from_fn(|i| multiply_accumulate(&rows[i], v)))
 }
 
-/// `A^T * v`, for `A` given by rows.
+/// Compute `A^T * v` without materializing the transpose of the row matrix.
+/// The dimension bound of [`multiply_accumulate`] applies.
+#[must_use]
 pub(crate) fn matrix_transpose_multiply<K: ArraySize>(
     rows: &Array<NttVector<K>, K>,
     v: &Array<PreparedNtt, K>,
@@ -327,6 +386,16 @@ mod tests {
 
     fn modq(x: i64) -> i64 {
         x.rem_euclid(i64::from(Q))
+    }
+
+    fn pseudo_random_poly(seed: u64) -> Array<Elem, U256> {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        Array::from_fn(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            Elem::new(((x >> 16) % BaseField::QLL) as u16)
+        })
     }
 
     #[test]
@@ -358,12 +427,10 @@ mod tests {
         }
     }
 
-    /// Exercise both versions on AVX2 hosts, including every supported vector length.
+    /// Compare the dispatched transform to the portable kernel in both directions.
     #[test]
     #[allow(clippy::cast_sign_loss, reason = "q is positive")]
     fn ntt_matches_the_kernel() {
-        use super::super::test::pseudo_random_poly;
-
         let extremes = [
             Array::from_fn(|_| Elem::new(0)),
             Array::from_fn(|_| Elem::new(Q as u16 - 1)),
@@ -379,7 +446,6 @@ mod tests {
 
     #[test]
     fn dispatch_matches_portable() {
-        use super::super::test::pseudo_random_poly;
         use array::typenum::{U1, U2, U3, U4};
 
         fn check<K: ArraySize>() {
@@ -427,9 +493,14 @@ mod tests {
             let prepared = prepare(&v);
             let fast = multiply_accumulate(&a, &prepared);
             let portable = accumulate_inner(a.0.iter().zip(prepared.iter()));
-            let slow = super::super::test::multiply_accumulate_reference(&a, &v);
-            assert_eq!(fast, slow);
-            assert_eq!(portable, slow);
+
+            // Each pair contributes (-1 - X) b (1 + X) modulo X^2 - gamma.
+            // Sum four identical pairs directly over the field.
+            let t = -Elem::new(4) * b;
+            for (pair, gamma) in fast.0.chunks_exact(2).zip(GAMMA) {
+                assert_eq!(pair, [t * (Elem::new(1) + gamma), t + t]);
+            }
+            assert_eq!(portable, fast);
         }
     }
 }

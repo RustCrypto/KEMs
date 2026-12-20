@@ -776,6 +776,7 @@ dependencies = [
 name = "module-lattice"
 version = "0.2.7"
 dependencies = [
+ "cpufeatures",
  "ctutils",
  "getrandom",
  "hybrid-array",
