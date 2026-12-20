@@ -11,12 +11,17 @@ use ctutils::{Choice, CtEq, CtEqSlice};
 use zeroize::Zeroize;
 
 /// Finite field with efficient modular reduction for lattice-based cryptography.
+///
+/// [`Elem`] arithmetic uses canonical inputs in `0..Q`. Its addition and
+/// subtraction form intermediates up to `2*Q - 1`, which must fit in [`Self::Int`].
+/// Its multiplication forms products up to `(Q - 1)^2`, which must fit in
+/// [`Self::Long`]. Both reduction methods return canonical representatives.
 pub trait Field: Copy + Default + Debug + PartialEq {
-    /// Base integer type used to represent field elements
+    /// Base integer type, able to represent every value in `0..2*Q`.
     type Int: PrimInt + Default + Debug + From<u8> + Into<u128> + Into<Self::Long> + Truncate<u128>;
-    /// Double-width integer type used for intermediate computations.
+    /// Integer type wide enough for products of two canonical coefficients.
     type Long: PrimInt + From<Self::Int>;
-    /// Quadruple-width integer type used for Barrett reduction.
+    /// Integer type for the intermediate products used by Barrett reduction.
     type LongLong: PrimInt;
 
     /// Field modulus.
@@ -31,22 +36,41 @@ pub trait Field: Copy + Default + Debug + PartialEq {
     /// Precomputed multiplier for Barrett reduction.
     const BARRETT_MULTIPLIER: Self::LongLong;
 
-    /// Reduce a value that's already close to the modulus range.
+    /// Reduce `x` in `0..2*Q` to its canonical representative in `0..Q`.
+    ///
+    /// This bounded reduction supports the intermediates formed by addition,
+    /// subtraction, and negation of canonical [`Elem`] values.
     fn small_reduce(x: Self::Int) -> Self::Int;
-    /// Reduce a wider value to a field element using Barrett reduction.
+    /// Reduce `x` in `0..Q^2` to its canonical representative in `0..Q`.
+    ///
+    /// This range covers products of canonical coefficients. Implementations
+    /// may support a larger range, but callers may only rely on this bound.
     fn barrett_reduce(x: Self::Long) -> Self::Int;
 }
 
 /// The `define_field` macro creates a zero-sized struct and an implementation of the [`Field`]
-/// trait for that struct.  The caller must specify:
+/// trait for that struct. The caller supplies these arguments in order:
 ///
-/// * `$field`: The name of the zero-sized struct to be created
-/// * `$q`: The prime number that defines the field.
-/// * `$int`: The primitive integer type to be used to represent members of the field
-/// * `$long`: The primitive integer type to be used to represent products of two field members.
-///   This type should have roughly twice the bits of `$int`.
-/// * `$longlong`: The primitive integer type to be used to represent products of three field
-///   members. This type should have roughly four times the bits of `$int`.
+/// * `$field`: The name of the zero-sized struct to create.
+/// * `$int`: An unsigned primitive integer type that can represent `2*q - 1`.
+/// * `$long`: An unsigned primitive integer type that can represent products below `q^2`.
+/// * `$longlong`: An unsigned primitive integer type for the Barrett intermediates below.
+/// * `$q`: The prime number that defines the field. Primality is not checked.
+/// * An optional sixth argument supplies the generated struct's documentation string.
+///
+/// # Arithmetic bounds
+///
+/// The generated [`Field::small_reduce`] subtracts `q` at most once and requires
+/// `0 <= x < 2*q`. The generated [`Field::barrett_reduce`] accepts `0 <= x < q^2`.
+/// It uses `s = 2*(floor(log2(q)) + 1)` and `b = floor(2^s/q)` to estimate the
+/// quotient with `(x*b) >> s`. Since `x < q^2 < 2^s`, the quotient is at most one
+/// too small, so a single final subtraction produces a canonical coefficient.
+///
+/// `$longlong` must hold both `2^s` and `x*b` throughout that input range.
+/// The conversions `$int -> $long -> $longlong` must be lossless, and
+/// [`Truncate`] must support conversion from `$longlong` to `$int`. The usual
+/// `(u16, u32, u64)` and `(u32, u64, u128)` choices meet these requirements when
+/// `2*q - 1` fits in `$int`. Values outside these bounds are unsupported.
 #[macro_export]
 macro_rules! define_field {
     ($field:ident, $int:ty, $long:ty, $longlong:ty, $q:literal) => {
@@ -71,11 +95,14 @@ macro_rules! define_field {
             #[allow(clippy::integer_division_remainder_used)]
             const BARRETT_MULTIPLIER: Self::LongLong = (1 << Self::BARRETT_SHIFT) / Self::QLL;
 
+            // Keep reductions available to generic `Elem` arithmetic in downstream crates.
+            #[inline]
             fn small_reduce(x: Self::Int) -> Self::Int {
                 use $crate::ctutils::{CtLt, CtSelect};
                 x - Self::Q.ct_select(&0, x.ct_lt(&Self::Q))
             }
 
+            #[inline]
             fn barrett_reduce(x: Self::Long) -> Self::Int {
                 let x: Self::LongLong = x.into();
                 let product = x * Self::BARRETT_MULTIPLIER;
@@ -93,13 +120,20 @@ macro_rules! define_field {
 /// ensure both that the integer values remain in the field, and that the reductions are done
 /// efficiently.
 ///
+/// Field operations require canonical coefficients in `0..F::Q`. Neither [`Self::new`] nor the
+/// public wrapped integer enforces that range.
+///
 /// For addition and subtraction, a simple conditional subtraction is used; for multiplication,
 /// Barrett reduction.
 #[derive(Copy, Clone, Default, Debug, Eq, PartialEq)]
 pub struct Elem<F: Field>(pub F::Int);
 
 impl<F: Field> Elem<F> {
-    /// Create a new field element.
+    /// Wrap `x` without reducing it.
+    ///
+    /// Field operations require canonical coefficients in `0..F::Q`. Raw
+    /// values may be held as scratch storage, but must be reduced before
+    /// use in field arithmetic or coefficient encoding.
     pub const fn new(x: F::Int) -> Self {
         Self(x)
     }
@@ -163,22 +197,26 @@ impl<F: Field> Mul<Elem<F>> for Elem<F> {
     }
 }
 
-/// A `Polynomial` is a member of the ring `R_q = Z_q[X] / (X^256)` of degree-256 polynomials
-/// over the finite field with prime order `q`.
+/// A polynomial represented by `D` coefficients over a prime-order field.
 ///
-/// Polynomials can be added, subtracted, negated, and multiplied by field elements.
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-pub struct Polynomial<F: Field>(pub Array<Elem<F>, U256>);
+/// `D` defaults to [`U256`] for compatibility with existing callers. Addition,
+/// subtraction, negation, and multiplication by a field element operate on
+/// coefficients and do not choose a polynomial modulus. A transform supplied by
+/// [`crate::ntt::NttField`] defines the quotient ring used for polynomial products.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Polynomial<F: Field, D: ArraySize = U256>(pub Array<Elem<F>, D>);
 
-impl<F: Field> Polynomial<F> {
+impl<F: Field, D: ArraySize> Copy for Polynomial<F, D> where Array<Elem<F>, D>: Copy {}
+
+impl<F: Field, D: ArraySize> Polynomial<F, D> {
     /// Create a new polynomial.
-    pub const fn new(x: Array<Elem<F>, U256>) -> Self {
+    pub const fn new(x: Array<Elem<F>, D>) -> Self {
         Self(x)
     }
 }
 
 #[cfg(feature = "zeroize")]
-impl<F: Field> Zeroize for Polynomial<F>
+impl<F: Field, D: ArraySize> Zeroize for Polynomial<F, D>
 where
     F::Int: Zeroize,
 {
@@ -187,10 +225,10 @@ where
     }
 }
 
-impl<F: Field> Add<&Polynomial<F>> for &Polynomial<F> {
-    type Output = Polynomial<F>;
+impl<F: Field, D: ArraySize> Add<&Polynomial<F, D>> for &Polynomial<F, D> {
+    type Output = Polynomial<F, D>;
 
-    fn add(self, rhs: &Polynomial<F>) -> Polynomial<F> {
+    fn add(self, rhs: &Polynomial<F, D>) -> Polynomial<F, D> {
         Polynomial(
             self.0
                 .iter()
@@ -201,10 +239,10 @@ impl<F: Field> Add<&Polynomial<F>> for &Polynomial<F> {
     }
 }
 
-impl<F: Field> Sub<&Polynomial<F>> for &Polynomial<F> {
-    type Output = Polynomial<F>;
+impl<F: Field, D: ArraySize> Sub<&Polynomial<F, D>> for &Polynomial<F, D> {
+    type Output = Polynomial<F, D>;
 
-    fn sub(self, rhs: &Polynomial<F>) -> Polynomial<F> {
+    fn sub(self, rhs: &Polynomial<F, D>) -> Polynomial<F, D> {
         Polynomial(
             self.0
                 .iter()
@@ -215,24 +253,24 @@ impl<F: Field> Sub<&Polynomial<F>> for &Polynomial<F> {
     }
 }
 
-impl<F: Field> Mul<&Polynomial<F>> for Elem<F> {
-    type Output = Polynomial<F>;
+impl<F: Field, D: ArraySize> Mul<&Polynomial<F, D>> for Elem<F> {
+    type Output = Polynomial<F, D>;
 
-    fn mul(self, rhs: &Polynomial<F>) -> Polynomial<F> {
+    fn mul(self, rhs: &Polynomial<F, D>) -> Polynomial<F, D> {
         Polynomial(rhs.0.iter().map(|&x| self * x).collect())
     }
 }
 
-impl<F: Field> Neg for &Polynomial<F> {
-    type Output = Polynomial<F>;
+impl<F: Field, D: ArraySize> Neg for &Polynomial<F, D> {
+    type Output = Polynomial<F, D>;
 
-    fn neg(self) -> Polynomial<F> {
+    fn neg(self) -> Polynomial<F, D> {
         Polynomial(self.0.iter().map(|&x| -x).collect())
     }
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field> CtEq for Polynomial<F>
+impl<F: Field, D: ArraySize> CtEq for Polynomial<F, D>
 where
     F::Int: CtEq,
 {
@@ -242,23 +280,23 @@ where
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field<Int: CtEq>> CtEqSlice for Polynomial<F> {}
+impl<F: Field<Int: CtEq>, D: ArraySize> CtEqSlice for Polynomial<F, D> {}
 
-/// A `Vector` is a vector of polynomials from `R_q` of length `K`.
+/// A vector of `K` polynomials, each with `D` coefficients.
 ///
 /// Vectors can be added, subtracted, negated, and multiplied by field elements.
 #[derive(Clone, Default, Debug, PartialEq)]
-pub struct Vector<F: Field, K: ArraySize>(pub Array<Polynomial<F>, K>);
+pub struct Vector<F: Field, K: ArraySize, D: ArraySize = U256>(pub Array<Polynomial<F, D>, K>);
 
-impl<F: Field, K: ArraySize> Vector<F, K> {
+impl<F: Field, K: ArraySize, D: ArraySize> Vector<F, K, D> {
     /// Create a new vector.
-    pub const fn new(x: Array<Polynomial<F>, K>) -> Self {
+    pub const fn new(x: Array<Polynomial<F, D>, K>) -> Self {
         Self(x)
     }
 }
 
 #[cfg(feature = "zeroize")]
-impl<F: Field, K: ArraySize> Zeroize for Vector<F, K>
+impl<F: Field, K: ArraySize, D: ArraySize> Zeroize for Vector<F, K, D>
 where
     F::Int: Zeroize,
 {
@@ -267,16 +305,16 @@ where
     }
 }
 
-impl<F: Field, K: ArraySize> Add<Vector<F, K>> for Vector<F, K> {
-    type Output = Vector<F, K>;
-    fn add(self, rhs: Vector<F, K>) -> Vector<F, K> {
+impl<F: Field, K: ArraySize, D: ArraySize> Add<Vector<F, K, D>> for Vector<F, K, D> {
+    type Output = Vector<F, K, D>;
+    fn add(self, rhs: Vector<F, K, D>) -> Vector<F, K, D> {
         Add::add(&self, &rhs)
     }
 }
-impl<F: Field, K: ArraySize> Add<&Vector<F, K>> for &Vector<F, K> {
-    type Output = Vector<F, K>;
+impl<F: Field, K: ArraySize, D: ArraySize> Add<&Vector<F, K, D>> for &Vector<F, K, D> {
+    type Output = Vector<F, K, D>;
 
-    fn add(self, rhs: &Vector<F, K>) -> Vector<F, K> {
+    fn add(self, rhs: &Vector<F, K, D>) -> Vector<F, K, D> {
         Vector(
             self.0
                 .iter()
@@ -287,10 +325,10 @@ impl<F: Field, K: ArraySize> Add<&Vector<F, K>> for &Vector<F, K> {
     }
 }
 
-impl<F: Field, K: ArraySize> Sub<&Vector<F, K>> for &Vector<F, K> {
-    type Output = Vector<F, K>;
+impl<F: Field, K: ArraySize, D: ArraySize> Sub<&Vector<F, K, D>> for &Vector<F, K, D> {
+    type Output = Vector<F, K, D>;
 
-    fn sub(self, rhs: &Vector<F, K>) -> Vector<F, K> {
+    fn sub(self, rhs: &Vector<F, K, D>) -> Vector<F, K, D> {
         Vector(
             self.0
                 .iter()
@@ -301,24 +339,24 @@ impl<F: Field, K: ArraySize> Sub<&Vector<F, K>> for &Vector<F, K> {
     }
 }
 
-impl<F: Field, K: ArraySize> Mul<&Vector<F, K>> for Elem<F> {
-    type Output = Vector<F, K>;
+impl<F: Field, K: ArraySize, D: ArraySize> Mul<&Vector<F, K, D>> for Elem<F> {
+    type Output = Vector<F, K, D>;
 
-    fn mul(self, rhs: &Vector<F, K>) -> Vector<F, K> {
+    fn mul(self, rhs: &Vector<F, K, D>) -> Vector<F, K, D> {
         Vector(rhs.0.iter().map(|x| self * x).collect())
     }
 }
 
-impl<F: Field, K: ArraySize> Neg for &Vector<F, K> {
-    type Output = Vector<F, K>;
+impl<F: Field, K: ArraySize, D: ArraySize> Neg for &Vector<F, K, D> {
+    type Output = Vector<F, K, D>;
 
-    fn neg(self) -> Vector<F, K> {
+    fn neg(self) -> Vector<F, K, D> {
         Vector(self.0.iter().map(|x| -x).collect())
     }
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field, K: ArraySize> CtEq for Vector<F, K>
+impl<F: Field, K: ArraySize, D: ArraySize> CtEq for Vector<F, K, D>
 where
     F::Int: CtEq,
 {
@@ -328,28 +366,27 @@ where
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field<Int: CtEq>, K: ArraySize> CtEqSlice for Vector<F, K> {}
+impl<F: Field<Int: CtEq>, K: ArraySize, D: ArraySize> CtEqSlice for Vector<F, K, D> {}
 
-/// An `NttPolynomial` is a member of the NTT algebra `T_q = Z_q[X]^256` of 256-tuples of field
-/// elements.
+/// A polynomial represented by `D` transform-domain field coordinates.
 ///
 /// NTT polynomials can be added and subtracted, negated, and multiplied by scalars.
 /// The field selects the multiplication rule via [`MultiplyNtt`]. Fully split
 /// transforms can use [`NttPolynomial::pointwise_mul`].
 ///
-/// We also do not define the mappings between normal polynomials and NTT polynomials (i.e., between
-/// `R_q` and `T_q`).
+/// For fields implementing [`crate::ntt::NttField`], [`crate::ntt::Ntt`] maps
+/// coefficient polynomials into this domain and [`crate::ntt::NttInverse`] maps them back.
 #[derive(Clone, Default, Debug, Eq, PartialEq)]
-pub struct NttPolynomial<F: Field>(pub Array<Elem<F>, U256>);
+pub struct NttPolynomial<F: Field, D: ArraySize = U256>(pub Array<Elem<F>, D>);
 
-impl<F: Field> NttPolynomial<F> {
+impl<F: Field, D: ArraySize> NttPolynomial<F, D> {
     /// Create a new NTT polynomial.
-    pub const fn new(x: Array<Elem<F>, U256>) -> Self {
+    pub const fn new(x: Array<Elem<F>, D>) -> Self {
         Self(x)
     }
 }
 
-impl<F: FullySplitNtt> NttPolynomial<F> {
+impl<F: FullySplitNtt<D>, D: ArraySize> NttPolynomial<F, D> {
     /// Pointwise product of two polynomials in a fully split NTT.
     ///
     /// Use `p * p` when only [`MultiplyNtt`] is known, so the field selects the product.
@@ -362,14 +399,14 @@ impl<F: FullySplitNtt> NttPolynomial<F> {
     /// ```
     #[must_use]
     pub fn pointwise_mul(&self, rhs: &Self) -> Self {
-        Self(crate::ntt::pointwise_mul(self.0.as_ref(), rhs.0.as_ref()).into())
+        Self(Array::from_fn(|i| self.0[i] * rhs.0[i]))
     }
 }
 
-impl<F: Field> Add<&NttPolynomial<F>> for &NttPolynomial<F> {
-    type Output = NttPolynomial<F>;
+impl<F: Field, D: ArraySize> Add<&NttPolynomial<F, D>> for &NttPolynomial<F, D> {
+    type Output = NttPolynomial<F, D>;
 
-    fn add(self, rhs: &NttPolynomial<F>) -> NttPolynomial<F> {
+    fn add(self, rhs: &NttPolynomial<F, D>) -> NttPolynomial<F, D> {
         NttPolynomial(
             self.0
                 .iter()
@@ -380,10 +417,10 @@ impl<F: Field> Add<&NttPolynomial<F>> for &NttPolynomial<F> {
     }
 }
 
-impl<F: Field> Sub<&NttPolynomial<F>> for &NttPolynomial<F> {
-    type Output = NttPolynomial<F>;
+impl<F: Field, D: ArraySize> Sub<&NttPolynomial<F, D>> for &NttPolynomial<F, D> {
+    type Output = NttPolynomial<F, D>;
 
-    fn sub(self, rhs: &NttPolynomial<F>) -> NttPolynomial<F> {
+    fn sub(self, rhs: &NttPolynomial<F, D>) -> NttPolynomial<F, D> {
         NttPolynomial(
             self.0
                 .iter()
@@ -394,61 +431,68 @@ impl<F: Field> Sub<&NttPolynomial<F>> for &NttPolynomial<F> {
     }
 }
 
-impl<F: Field> Mul<&NttPolynomial<F>> for Elem<F> {
-    type Output = NttPolynomial<F>;
+impl<F: Field, D: ArraySize> Mul<&NttPolynomial<F, D>> for Elem<F> {
+    type Output = NttPolynomial<F, D>;
 
-    fn mul(self, rhs: &NttPolynomial<F>) -> NttPolynomial<F> {
+    fn mul(self, rhs: &NttPolynomial<F, D>) -> NttPolynomial<F, D> {
         NttPolynomial(rhs.0.iter().map(|&x| self * x).collect())
     }
 }
 
-impl<F> Mul<&NttPolynomial<F>> for &NttPolynomial<F>
+impl<F, D: ArraySize> Mul<&NttPolynomial<F, D>> for &NttPolynomial<F, D>
 where
-    F: Field + MultiplyNtt,
+    F: Field + MultiplyNtt<D>,
 {
-    type Output = NttPolynomial<F>;
+    type Output = NttPolynomial<F, D>;
 
-    fn mul(self, rhs: &NttPolynomial<F>) -> NttPolynomial<F> {
+    fn mul(self, rhs: &NttPolynomial<F, D>) -> NttPolynomial<F, D> {
         F::multiply_ntt(self, rhs)
     }
 }
 
-/// Perform multiplication in the NTT domain.
-pub trait MultiplyNtt: Field {
+/// Perform multiplication in a transform domain with `D` coordinates.
+///
+/// The implementation fixes the factor order and scaling for this field and
+/// degree. Distinct representations over the same modulus can use distinct
+/// field marker types, so their transformed polynomials cannot be mixed.
+pub trait MultiplyNtt<D: ArraySize = U256>: Field {
     /// Multiply two NTT polynomials.
-    fn multiply_ntt(lhs: &NttPolynomial<Self>, rhs: &NttPolynomial<Self>) -> NttPolynomial<Self>;
+    fn multiply_ntt(
+        lhs: &NttPolynomial<Self, D>,
+        rhs: &NttPolynomial<Self, D>,
+    ) -> NttPolynomial<Self, D>;
 }
 
 /// Marks an NTT representation in which each coordinate corresponds to a linear
-/// factor of `X^256 + 1`. Multiplying corresponding field elements must agree
+/// factor of the polynomial modulus. Multiplying corresponding field elements must agree
 /// with [`MultiplyNtt::multiply_ntt`].
 ///
 /// ML-DSA uses this representation. ML-KEM represents each quadratic factor
 /// with a pair of coordinates and requires a base multiplication on each pair.
-pub trait FullySplitNtt: MultiplyNtt {}
+pub trait FullySplitNtt<D: ArraySize = U256>: MultiplyNtt<D> {}
 
-impl<F: Field> Neg for &NttPolynomial<F> {
-    type Output = NttPolynomial<F>;
+impl<F: Field, D: ArraySize> Neg for &NttPolynomial<F, D> {
+    type Output = NttPolynomial<F, D>;
 
-    fn neg(self) -> NttPolynomial<F> {
+    fn neg(self) -> NttPolynomial<F, D> {
         NttPolynomial(self.0.iter().map(|&x| -x).collect())
     }
 }
 
-impl<F: Field> From<Array<Elem<F>, U256>> for NttPolynomial<F> {
-    fn from(f: Array<Elem<F>, U256>) -> NttPolynomial<F> {
+impl<F: Field, D: ArraySize> From<Array<Elem<F>, D>> for NttPolynomial<F, D> {
+    fn from(f: Array<Elem<F>, D>) -> NttPolynomial<F, D> {
         NttPolynomial(f)
     }
 }
 
-impl<F: Field> From<NttPolynomial<F>> for Array<Elem<F>, U256> {
-    fn from(f_hat: NttPolynomial<F>) -> Array<Elem<F>, U256> {
+impl<F: Field, D: ArraySize> From<NttPolynomial<F, D>> for Array<Elem<F>, D> {
+    fn from(f_hat: NttPolynomial<F, D>) -> Array<Elem<F>, D> {
         f_hat.0
     }
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field> CtEq for NttPolynomial<F>
+impl<F: Field, D: ArraySize> CtEq for NttPolynomial<F, D>
 where
     F::Int: CtEq,
 {
@@ -458,10 +502,10 @@ where
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field<Int: CtEq>> CtEqSlice for NttPolynomial<F> {}
+impl<F: Field<Int: CtEq>, D: ArraySize> CtEqSlice for NttPolynomial<F, D> {}
 
 #[cfg(feature = "zeroize")]
-impl<F: Field> Zeroize for NttPolynomial<F>
+impl<F: Field, D: ArraySize> Zeroize for NttPolynomial<F, D>
 where
     F::Int: Zeroize,
 {
@@ -476,16 +520,18 @@ where
 /// NTT vectors can be multiplied by NTT polynomials, and "multiplied" with each other to produce a
 /// dot product.
 #[derive(Clone, Default, Debug, Eq, PartialEq)]
-pub struct NttVector<F: Field, K: ArraySize>(pub Array<NttPolynomial<F>, K>);
+pub struct NttVector<F: Field, K: ArraySize, D: ArraySize = U256>(
+    pub Array<NttPolynomial<F, D>, K>,
+);
 
-impl<F: Field, K: ArraySize> NttVector<F, K> {
+impl<F: Field, K: ArraySize, D: ArraySize> NttVector<F, K, D> {
     /// Create a new NTT vector.
-    pub const fn new(x: Array<NttPolynomial<F>, K>) -> Self {
+    pub const fn new(x: Array<NttPolynomial<F, D>, K>) -> Self {
         Self(x)
     }
 }
 
-impl<F: FullySplitNtt, K: ArraySize> NttVector<F, K> {
+impl<F: FullySplitNtt<D>, K: ArraySize, D: ArraySize> NttVector<F, K, D> {
     /// Dot product of two vectors in a fully split NTT.
     ///
     /// Use `v * v` when only [`MultiplyNtt`] is known, so each term uses the field's product.
@@ -496,20 +542,19 @@ impl<F: FullySplitNtt, K: ArraySize> NttVector<F, K> {
     ///     v.pointwise_dot(v)
     /// }
     /// ```
-    pub fn pointwise_dot(&self, rhs: &Self) -> NttPolynomial<F> {
-        let terms = self
-            .0
-            .iter()
-            .zip(&rhs.0)
-            .map(|(a, b)| (a.0.as_ref(), b.0.as_ref()));
+    pub fn pointwise_dot(&self, rhs: &Self) -> NttPolynomial<F, D> {
         let mut sum = NttPolynomial::default();
-        crate::ntt::pointwise_mul_accumulate(sum.0.as_mut(), terms);
+        for (lhs, rhs) in self.0.iter().zip(&rhs.0) {
+            for ((acc, lhs), rhs) in sum.0.iter_mut().zip(&lhs.0).zip(&rhs.0) {
+                *acc = *acc + *lhs * *rhs;
+            }
+        }
         sum
     }
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field, K: ArraySize> CtEq for NttVector<F, K>
+impl<F: Field, K: ArraySize, D: ArraySize> CtEq for NttVector<F, K, D>
 where
     F::Int: CtEq,
 {
@@ -519,10 +564,10 @@ where
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field<Int: CtEq>, K: ArraySize> CtEqSlice for NttVector<F, K> {}
+impl<F: Field<Int: CtEq>, K: ArraySize, D: ArraySize> CtEqSlice for NttVector<F, K, D> {}
 
 #[cfg(feature = "zeroize")]
-impl<F: Field, K: ArraySize> Zeroize for NttVector<F, K>
+impl<F: Field, K: ArraySize, D: ArraySize> Zeroize for NttVector<F, K, D>
 where
     F::Int: Zeroize,
 {
@@ -531,10 +576,10 @@ where
     }
 }
 
-impl<F: Field, K: ArraySize> Add<&NttVector<F, K>> for &NttVector<F, K> {
-    type Output = NttVector<F, K>;
+impl<F: Field, K: ArraySize, D: ArraySize> Add<&NttVector<F, K, D>> for &NttVector<F, K, D> {
+    type Output = NttVector<F, K, D>;
 
-    fn add(self, rhs: &NttVector<F, K>) -> NttVector<F, K> {
+    fn add(self, rhs: &NttVector<F, K, D>) -> NttVector<F, K, D> {
         NttVector(
             self.0
                 .iter()
@@ -545,10 +590,10 @@ impl<F: Field, K: ArraySize> Add<&NttVector<F, K>> for &NttVector<F, K> {
     }
 }
 
-impl<F: Field, K: ArraySize> Sub<&NttVector<F, K>> for &NttVector<F, K> {
-    type Output = NttVector<F, K>;
+impl<F: Field, K: ArraySize, D: ArraySize> Sub<&NttVector<F, K, D>> for &NttVector<F, K, D> {
+    type Output = NttVector<F, K, D>;
 
-    fn sub(self, rhs: &NttVector<F, K>) -> NttVector<F, K> {
+    fn sub(self, rhs: &NttVector<F, K, D>) -> NttVector<F, K, D> {
         NttVector(
             self.0
                 .iter()
@@ -559,24 +604,24 @@ impl<F: Field, K: ArraySize> Sub<&NttVector<F, K>> for &NttVector<F, K> {
     }
 }
 
-impl<F: Field, K: ArraySize> Mul<&NttVector<F, K>> for &NttPolynomial<F>
+impl<F: Field, K: ArraySize, D: ArraySize> Mul<&NttVector<F, K, D>> for &NttPolynomial<F, D>
 where
-    for<'a> &'a NttPolynomial<F>: Mul<&'a NttPolynomial<F>, Output = NttPolynomial<F>>,
+    for<'a> &'a NttPolynomial<F, D>: Mul<&'a NttPolynomial<F, D>, Output = NttPolynomial<F, D>>,
 {
-    type Output = NttVector<F, K>;
+    type Output = NttVector<F, K, D>;
 
-    fn mul(self, rhs: &NttVector<F, K>) -> NttVector<F, K> {
+    fn mul(self, rhs: &NttVector<F, K, D>) -> NttVector<F, K, D> {
         NttVector(rhs.0.iter().map(|x| self * x).collect())
     }
 }
 
-impl<F: Field, K: ArraySize> Mul<&NttVector<F, K>> for &NttVector<F, K>
+impl<F: Field, K: ArraySize, D: ArraySize> Mul<&NttVector<F, K, D>> for &NttVector<F, K, D>
 where
-    for<'a> &'a NttPolynomial<F>: Mul<&'a NttPolynomial<F>, Output = NttPolynomial<F>>,
+    for<'a> &'a NttPolynomial<F, D>: Mul<&'a NttPolynomial<F, D>, Output = NttPolynomial<F, D>>,
 {
-    type Output = NttPolynomial<F>;
+    type Output = NttPolynomial<F, D>;
 
-    fn mul(self, rhs: &NttVector<F, K>) -> NttPolynomial<F> {
+    fn mul(self, rhs: &NttVector<F, K, D>) -> NttPolynomial<F, D> {
         self.0
             .iter()
             .zip(rhs.0.iter())
@@ -593,28 +638,31 @@ where
 /// Multiplication on the right by vectors is the only defined operation, and is only defined when
 /// multiplication of NTT polynomials is defined.
 #[derive(Clone, Default, Debug, PartialEq)]
-pub struct NttMatrix<F: Field, K: ArraySize, L: ArraySize>(pub Array<NttVector<F, L>, K>);
+pub struct NttMatrix<F: Field, K: ArraySize, L: ArraySize, D: ArraySize = U256>(
+    pub Array<NttVector<F, L, D>, K>,
+);
 
-impl<F: Field, K: ArraySize, L: ArraySize> NttMatrix<F, K, L> {
+impl<F: Field, K: ArraySize, L: ArraySize, D: ArraySize> NttMatrix<F, K, L, D> {
     /// Create a new NTT matrix.
-    pub const fn new(x: Array<NttVector<F, L>, K>) -> Self {
+    pub const fn new(x: Array<NttVector<F, L, D>, K>) -> Self {
         Self(x)
     }
 }
 
-impl<F: Field, K: ArraySize, L: ArraySize> Mul<&NttVector<F, L>> for &NttMatrix<F, K, L>
+impl<F: Field, K: ArraySize, L: ArraySize, D: ArraySize> Mul<&NttVector<F, L, D>>
+    for &NttMatrix<F, K, L, D>
 where
-    for<'a> &'a NttPolynomial<F>: Mul<&'a NttPolynomial<F>, Output = NttPolynomial<F>>,
+    for<'a> &'a NttPolynomial<F, D>: Mul<&'a NttPolynomial<F, D>, Output = NttPolynomial<F, D>>,
 {
-    type Output = NttVector<F, K>;
+    type Output = NttVector<F, K, D>;
 
-    fn mul(self, rhs: &NttVector<F, L>) -> NttVector<F, K> {
+    fn mul(self, rhs: &NttVector<F, L, D>) -> NttVector<F, K, D> {
         NttVector(self.0.iter().map(|x| x * rhs).collect())
     }
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field, K: ArraySize, L: ArraySize> CtEq for NttMatrix<F, K, L>
+impl<F: Field, K: ArraySize, L: ArraySize, D: ArraySize> CtEq for NttMatrix<F, K, L, D>
 where
     F::Int: CtEq,
 {
@@ -624,4 +672,7 @@ where
 }
 
 #[cfg(feature = "ctutils")]
-impl<F: Field<Int: CtEq>, K: ArraySize, L: ArraySize> CtEqSlice for NttMatrix<F, K, L> {}
+impl<F: Field<Int: CtEq>, K: ArraySize, L: ArraySize, D: ArraySize> CtEqSlice
+    for NttMatrix<F, K, L, D>
+{
+}

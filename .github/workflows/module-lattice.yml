@@ -45,12 +45,16 @@ jobs:
 
   test:
     needs: set-msrv
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
+        runner: [ubuntu-latest]
         rust:
           - ${{needs.set-msrv.outputs.msrv}}
           - stable
+        include:
+          - runner: ubuntu-24.04-arm
+            rust: stable
     steps:
       - uses: actions/checkout@v7
       - uses: RustCrypto/actions/cargo-cache@master
@@ -58,5 +62,7 @@ jobs:
         with:
           toolchain: ${{ matrix.rust }}
       - run: cargo test
+      - run: cargo check --no-default-features --tests
+      - run: cargo check --features gaussian
       - run: cargo test --all-features
       - run: cargo test --all-features --release

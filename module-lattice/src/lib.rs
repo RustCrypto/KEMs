@@ -9,8 +9,11 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
-/// Linear algebra with degree-256 polynomials over a prime-order field, vectors of such
-/// polynomials, and NTT polynomials / vectors.
+#[cfg(test)]
+extern crate std;
+
+/// Linear algebra with polynomials over a prime-order field, vectors of such
+/// polynomials, and transform-domain polynomials and vectors.
 mod algebra;
 
 /// Packing of polynomials into coefficients with a specified number of bits.
@@ -19,12 +22,17 @@ mod encoding;
 /// Fixed-width coefficients and their packed polynomial and vector encodings.
 mod fixed_width;
 
+#[cfg(feature = "gaussian")]
+pub mod gaussian;
+
 /// Support for optional heap offload gated on the `alloc` feature.
 mod maybe_box;
 
 pub mod montgomery;
 
 pub mod ntt;
+
+pub mod simd;
 
 /// Integer truncation support.
 mod truncate;
@@ -44,4 +52,5 @@ pub use fixed_width::{
 pub use maybe_box::MaybeBox;
 pub use truncate::Truncate;
 
+pub use array::{Array, typenum};
 pub use ctutils;

@@ -1,7 +1,30 @@
-//! Signed Montgomery arithmetic for NTTs, shared by ML-KEM and ML-DSA.
+//! Signed Montgomery arithmetic, twiddle construction, and scalar NTT kernels.
 //!
-//! Lanes are `i16` (`R = 2^16`) or `i32` (`R = 2^32`). Reduction is multiply, shift and add only,
-//! with no secret-dependent select or branch. Kernels take and return canonical [`Elem`]s.
+//! Implement [`MontgomeryField`] to supply a modulus and its bounded reduction.
+//! [`Params`] derives the radix constants, and [`Zetas`] derives the twiddles
+//! for power-of-two transforms. Callers own the modulus, root, transform
+//! schedule, and reduction policy. The table accessors also support custom
+//! schedules built with [`crate::simd`].
+//!
+//! Lanes are `i16` (`R = 2^16`) or `i32` (`R = 2^32`). Reduction uses multiply,
+//! shift, and add operations. The documented input bounds keep intermediate
+//! values within those lanes. The transform kernels take and return canonical
+//! [`Elem`] values, while their internal signed residues may be negative.
+//!
+//! # Representation
+//!
+//! A Montgomery product computes `a * b * R^-1 mod q`. Twiddle tables include
+//! the appropriate factors of `R`, so callers pass ordinary canonical
+//! coefficients to [`ntt`] and [`ntt_inverse`]. A field's transform-domain
+//! multiplication must match that transform's factorization and scaling.
+//! [`pointwise_multiply_accumulate`] requires [`FullySplitNtt`]; incomplete
+//! transforms supply their own products for each polynomial factor.
+//!
+//! The existing [`ntt`] and [`ntt_inverse`] convenience kernels use 256
+//! coefficients. They accept `N = 128` for seven layers with quadratic
+//! factors, or `N = 256` for eight layers with linear factors. [`Params`],
+//! [`Zetas`], and the individual arithmetic operations do not select a
+//! polynomial degree.
 
 use crate::algebra::{Elem, Field, FullySplitNtt, NttPolynomial};
 use array::{Array, typenum::U256};
@@ -211,8 +234,12 @@ pub struct Params<L: Lane> {
     q_i64: i64,
 }
 
-/// Twiddles `zeta^BitRev(i) * R mod q` and the inverse NTT scale. `N = 128` is the 7-layer NTT
-/// of FIPS 203, `N = 256` the 8-layer NTT of FIPS 204.
+/// Twiddles `zeta^BitRev(i) * R mod q` and the inverse scale `N^-1 * R mod q`.
+///
+/// `N` is a power of two and counts the transform's factors, including the
+/// unused identity entry at index zero. `BitRev` reverses `log2(N)` bits.
+/// It does not choose a coefficient count: a degree-128 transform with
+/// 32 quartic factors, for example, needs `Zetas<_, 32>`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Zetas<L: Lane, const N: usize> {
     q: L,
@@ -223,10 +250,36 @@ pub struct Zetas<L: Lane, const N: usize> {
     inv_scale_qinv: L,
 }
 
+impl<L: Lane, const N: usize> Zetas<L, N> {
+    /// Centered Montgomery twiddles, in bit-reversed exponent order.
+    #[must_use]
+    pub const fn values(&self) -> &[L; N] {
+        &self.zetas
+    }
+
+    /// Each corresponding twiddle multiplied by `q^-1 mod R`.
+    #[must_use]
+    pub const fn qinv_values(&self) -> &[L; N] {
+        &self.zetas_qinv
+    }
+
+    /// Centered `N^-1 * R mod q`, for the inverse transform's final scaling.
+    #[must_use]
+    pub const fn inverse_scale(&self) -> L {
+        self.inv_scale
+    }
+
+    /// [`Self::inverse_scale`] multiplied by `q^-1 mod R`.
+    #[must_use]
+    pub const fn inverse_scale_qinv(&self) -> L {
+        self.inv_scale_qinv
+    }
+}
+
 /// `x mod q` in `[-(q - 1) / 2, (q - 1) / 2]`, for `x < q`.
 #[allow(clippy::cast_possible_wrap, reason = "q is below 2^30")]
 #[allow(clippy::integer_division_remainder_used, reason = "public constant")]
-const fn centered(x: u64, q: u64) -> i64 {
+pub(crate) const fn centered(x: u64, q: u64) -> i64 {
     assert!(x < q);
     if x > (q - 1) / 2 {
         x as i64 - q as i64
@@ -245,6 +298,44 @@ const fn bitrev(x: usize, bits: u32) -> usize {
         i += 1;
     }
     out
+}
+
+/// Ordinary twiddles `zeta^BitRev(i) mod q` for a radix-two transform.
+///
+/// `N` counts factors and is a power of two of at least two. The caller supplies
+/// a prime `q` and a primitive `2*N`-th root `zeta`. The routine checks the
+/// root's order, but does not check primality. Values are canonical in `0..q`.
+///
+/// # Panics
+///
+/// Panics if `N` is not a power of two of at least two, `q` exceeds `u32::MAX`,
+/// `zeta` is outside `1 < zeta < q`, or `zeta^N != -1 mod q`.
+#[must_use]
+#[allow(clippy::integer_division_remainder_used, reason = "public constants")]
+pub const fn powers<const N: usize>(q: u64, zeta: u64) -> [u64; N] {
+    assert!(
+        N >= 2 && N.is_power_of_two(),
+        "N must be a power of two of at least two"
+    );
+    assert!(
+        q <= u32::MAX as u64 && zeta > 1 && zeta < q,
+        "zeta must be in (1, q)"
+    );
+
+    // Bit reversal is its own inverse. Writing zeta^i at BitRev(i) gives
+    // table[j] = zeta^BitRev(j) with just one modular product per entry.
+    let mut table = [0; N];
+    let mut acc = 1;
+    let mut i = 0;
+    while i < N {
+        table[bitrev(i, N.trailing_zeros())] = acc;
+        acc = (acc * zeta) % q;
+        i += 1;
+    }
+
+    // The order divides 2N but not N. Since 2N is a power of two, it is exactly 2N.
+    assert!(acc == q - 1, "zeta^N must be -1 mod q");
+    table
 }
 
 macro_rules! impl_tables {
@@ -332,7 +423,8 @@ macro_rules! impl_tables {
             ///
             /// # Panics
             ///
-            /// If `N` is not 128 or 256, or `zeta^N != -1 mod q`.
+            /// If `N` is not a power of two of at least two, or
+            /// `zeta^N != -1 mod q`.
             #[must_use]
             #[allow(
                 clippy::cast_possible_truncation,
@@ -341,29 +433,16 @@ macro_rules! impl_tables {
             )]
             #[allow(clippy::integer_division_remainder_used, reason = "public constant")]
             pub const fn new(params: Params<$lane>, zeta: $unsigned) -> Self {
-                assert!(N == 128 || N == 256, "N must be 128 or 256");
                 let q = params.q_i64 as u64;
-                let zeta = zeta as u64;
-                assert!(zeta > 1 && zeta < q, "zeta must be in (1, q)");
+                let pow = powers::<N>(q, zeta as u64);
                 let layers = N.trailing_zeros();
-
-                let mut pow = [0u64; N];
-                let mut acc = 1;
-                let mut i = 0;
-                while i < N {
-                    pow[i] = acc;
-                    acc = (acc * zeta) % q;
-                    i += 1;
-                }
-                // `2N` is a power of two, so the order is exactly `2N`.
-                assert!(acc == q - 1, "zeta^N must be -1 mod q");
 
                 let r = params.r_mod_q as u64;
                 let mut zetas = [0; N];
                 let mut zetas_qinv = [0; N];
                 let mut i = 0;
                 while i < N {
-                    zetas[i] = centered((pow[bitrev(i, layers)] * r) % q, q) as $lane;
+                    zetas[i] = centered((pow[i] * r) % q, q) as $lane;
                     zetas_qinv[i] = params.qinv_multiple(zetas[i]);
                     i += 1;
                 }
@@ -860,6 +939,12 @@ mod tests {
     fn zetas_match_reference() {
         check_zetas::<KemField, 128>(&KEM_ZETAS, 17);
         check_zetas::<DsaField, 256>(&DSA_ZETAS, 1753);
+
+        // Taking powers of a primitive 256th root yields the roots needed by
+        // shorter schedules. The same constructor must preserve bit order,
+        // Montgomery scaling, and the final inverse scale at each length.
+        check_zetas::<KemField, 64>(&Zetas::<i16, 64>::new(KemField::MONTGOMERY, 289), 289);
+        check_zetas::<KemField, 32>(&Zetas::<i16, 32>::new(KemField::MONTGOMERY, 296), 296);
     }
 
     #[test]
@@ -870,9 +955,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "N must be 128 or 256")]
-    fn zetas_reject_other_lengths() {
-        let _ = Zetas::<i16, 64>::new(KemField::MONTGOMERY, 17);
+    #[should_panic(expected = "N must be a power of two of at least two")]
+    fn zetas_reject_non_radix_two_lengths() {
+        let _ = Zetas::<i16, 48>::new(KemField::MONTGOMERY, 17);
     }
 
     #[test]

@@ -1,13 +1,14 @@
 use crate::{B32, crypto::PrfOutput, param::CbdSamplingSize};
-use array::{Array, ArraySize, typenum::U1};
-use module_lattice::{Field, MultiplyNtt};
+use array::{Array, ArraySize};
+use module_lattice::{Field, montgomery as arithmetic};
 use sha3::digest::XofReader;
 
 mod montgomery;
 mod parallel;
 
+pub(crate) use module_lattice::ntt::{Ntt, NttInverse};
 pub(crate) use montgomery::{
-    PreparedNtt, matrix_multiply, matrix_transpose_multiply, multiply_accumulate, prepare,
+    matrix_multiply, matrix_transpose_multiply, multiply_accumulate, prepare,
 };
 
 module_lattice::define_field!(BaseField, u16, u32, u64, 3329);
@@ -60,7 +61,7 @@ pub(crate) fn sample_ntt(B: &mut impl XofReader) -> NttPolynomial {
 /// Parse `bytes` into 12-bit candidates, append those below `q` to `coeffs[n..]`, and return the
 /// new number of coefficients (Algorithm 7, steps 3-15).
 fn rej_uniform(coeffs: &mut [Elem; 256], mut n: usize, bytes: &[u8]) -> usize {
-    for b in bytes.chunks_exact(3) {
+    for b in bytes.as_chunks::<3>().0 {
         let d1 = Int::from(b[0]) + ((Int::from(b[1]) & 0xf) << 8);
         let d2 = (Int::from(b[1]) >> 4) + (Int::from(b[2]) << 4);
 
@@ -98,7 +99,7 @@ where
     let field: u32 = (1 << eta) - 1;
 
     let mut f = [0i16; 256];
-    for (bytes, coeffs) in B.chunks_exact(eta).zip(f.chunks_exact_mut(4)) {
+    for (bytes, coeffs) in B.chunks_exact(eta).zip(f.as_chunks_mut::<4>().0) {
         let t = bytes
             .iter()
             .rev()
@@ -112,7 +113,7 @@ where
         }
     }
 
-    Polynomial::new(montgomery::canonicalize(&f))
+    Polynomial::new(arithmetic::canonicalize(&f))
 }
 
 pub(crate) fn sample_poly_vec_cbd<Eta, K>(sigma: &B32, start_n: u8) -> Vector<K>
@@ -135,10 +136,21 @@ pub(crate) fn byte_decode_12(bytes: &[u8], out: &mut NttPolynomial) {
     const Q: i16 = BaseField::Q as i16;
     debug_assert_eq!(bytes.len(), 384);
 
-    for (coefficients, bytes) in out.0.chunks_exact_mut(16).zip(bytes.chunks_exact(24)) {
+    for (coefficients, bytes) in out
+        .0
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(bytes.as_chunks::<24>().0)
+    {
         // A 12-bit value less `q` is in `[-q, q)`.
         let mut f = [0i16; 16];
-        for (pair, b) in f.chunks_exact_mut(2).zip(bytes.chunks_exact(3)) {
+        for (pair, b) in f
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(bytes.as_chunks::<3>().0)
+        {
             pair[0] = (i16::from(b[0]) | (i16::from(b[1] & 0xf) << 8)) - Q;
             pair[1] = (i16::from(b[1] >> 4) | (i16::from(b[2]) << 4)) - Q;
         }
@@ -151,93 +163,27 @@ pub(crate) fn byte_decode_12(bytes: &[u8], out: &mut NttPolynomial) {
     }
 }
 
-/// The Number Theoretic Transform (NTT) is a variant of the Discrete Fourier Transform (DFT)
-/// defined over a finite field that turns costly polynomial multiplications into simple
-/// coefficient-wise multiplications modulo a fixed prime.
-pub(crate) trait Ntt {
-    type Output;
-    fn ntt(&self) -> Self::Output;
-}
-
-/// Algorithm 9: `NTT`
-impl Ntt for Polynomial {
-    type Output = NttPolynomial;
-
-    fn ntt(&self) -> NttPolynomial {
-        montgomery::ntt(&self.0)
-    }
-}
-
-impl<K: ArraySize> Ntt for Vector<K> {
-    type Output = NttVector<K>;
-
-    fn ntt(&self) -> NttVector<K> {
-        NttVector::new(Array::from_fn(|i| self.0[i].ntt()))
-    }
-}
-
 /// `a + b` in `R_q`.
 pub(crate) fn poly_add(a: &Polynomial, b: &Polynomial) -> Polynomial {
-    Polynomial::new(montgomery::add(&a.0, &b.0))
+    Polynomial::new(arithmetic::add(&a.0, &b.0))
 }
 
 /// `a - b` in `R_q`.
 pub(crate) fn poly_sub(a: &Polynomial, b: &Polynomial) -> Polynomial {
-    Polynomial::new(montgomery::sub(&a.0, &b.0))
+    Polynomial::new(arithmetic::sub(&a.0, &b.0))
 }
 
 /// `a + b` for vectors over `T_q`.
 pub(crate) fn ntt_vector_add<K: ArraySize>(a: &NttVector<K>, b: &NttVector<K>) -> NttVector<K> {
     NttVector::new(Array::from_fn(|i| {
-        NttPolynomial::new(montgomery::add(&a.0[i].0, &b.0[i].0))
+        NttPolynomial::new(arithmetic::add(&a.0[i].0, &b.0[i].0))
     }))
 }
 
-/// The inverse NTT is the reverse of the Number Theoretic Transform, converting coefficient-wise
-/// products back into standard polynomial form while preserving correctness modulo the same prime.
-#[allow(clippy::module_name_repetitions)]
-pub(crate) trait NttInverse {
-    type Output;
-    fn ntt_inverse(&self) -> Self::Output;
-}
-
-/// Algorithm 10: `NTT^{-1}`
-impl NttInverse for NttPolynomial {
-    type Output = Polynomial;
-
-    fn ntt_inverse(&self) -> Polynomial {
-        Polynomial::new(montgomery::ntt_inverse(&self.0))
-    }
-}
-
-impl<K: ArraySize> NttInverse for NttVector<K> {
-    type Output = Vector<K>;
-
-    fn ntt_inverse(&self) -> Vector<K> {
-        Vector::new(Array::from_fn(|i| self.0[i].ntt_inverse()))
-    }
-}
-
-/// Algorithm 11: `MultiplyNTTs`
-impl MultiplyNtt for BaseField {
-    fn multiply_ntt(lhs: &NttPolynomial, rhs: &NttPolynomial) -> NttPolynomial {
-        let lhs = NttVector::<U1>::new(Array([lhs.clone()]));
-        multiply_accumulate(&lhs, &Array([PreparedNtt::new(rhs)]))
-    }
-}
-
-/// Since the powers of zeta used in the `NTT` and `MultiplyNTTs` are fixed, we use pre-computed
-/// tables to avoid the need to compute the exponentiations at runtime.
-///
-/// * `ZETA_POW_BITREV[i] = zeta^{BitRev_7(i)}`
-/// * `GAMMA[i] = zeta^{2 BitRev_7(i) + 1}`
-///
-/// Note that the const environment here imposes some annoying conditions.  Because operator
-/// overloading can't be const, we have to do all the reductions here manually.  Because `for` loops
-/// are forbidden in `const` functions, we do them manually with `while` loops.
-///
-/// The values computed here match those provided in Appendix A of FIPS 203.
-/// `ZETA_POW_BITREV` corresponds to the first table, and `GAMMA` to the second table.
+/// Reconstruct the first table of FIPS 203, Appendix A, independently of
+/// `module-lattice` so the reference transforms can check the production tables.
+/// Entry `i` is `zeta^BitRev_7(i)`, where `zeta = 17`.
+#[cfg(test)]
 #[allow(clippy::integer_division_remainder_used, reason = "constant")]
 const ZETA_POW_BITREV: [Elem; 128] = {
     const ZETA: u64 = 17;
@@ -273,6 +219,9 @@ const ZETA_POW_BITREV: [Elem; 128] = {
     pow_bitrev
 };
 
+/// The second table in FIPS 203, Appendix A. Squaring each entry in the first
+/// table and multiplying by `zeta` gives `zeta^(2 BitRev_7(i) + 1)`.
+#[cfg(test)]
 #[allow(clippy::integer_division_remainder_used, reason = "constant")]
 const GAMMA: [Elem; 128] = {
     const ZETA: u64 = 17;
@@ -291,12 +240,12 @@ const GAMMA: [Elem; 128] = {
 mod test {
     use super::{
         Array, B32, BaseField, Elem, Field, Int, Ntt, NttInverse, NttMatrix, NttPolynomial,
-        NttVector, Polynomial, U1,
+        NttVector, Polynomial,
     };
     use crate::crypto::{PRF, XOF};
     use array::{
         ArraySize, Flatten,
-        typenum::{U2, U3, U8, U256},
+        typenum::{U1, U2, U3, U8, U256},
     };
 
     /// A polynomial with only a scalar component, to make simple test cases
@@ -388,7 +337,7 @@ mod test {
     }
 
     /// Algorithms 11 and 12 over `Elem`, summed over a vector. Test oracle.
-    pub(super) fn multiply_accumulate_reference<K: ArraySize>(
+    fn multiply_accumulate_reference<K: ArraySize>(
         a: &NttVector<K>,
         b: &NttVector<K>,
     ) -> NttPolynomial {
@@ -410,7 +359,7 @@ mod test {
         clippy::cast_possible_truncation,
         clippy::integer_division_remainder_used
     )]
-    pub(super) fn pseudo_random_poly(seed: u64) -> Array<Elem, U256> {
+    fn pseudo_random_poly(seed: u64) -> Array<Elem, U256> {
         let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         Array::from_fn(|_| {
             x ^= x << 13;

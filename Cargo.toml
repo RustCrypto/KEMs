@@ -49,6 +49,7 @@ missing_debug_implementations = "warn"
 missing_docs = "warn"
 trivial_casts = "warn"
 trivial_numeric_casts = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(module_lattice_checkct)'] }
 unreachable_pub = "warn"
 unsafe_code = "deny"
 unused_lifetimes = "warn"
