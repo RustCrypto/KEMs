@@ -63,6 +63,5 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - run: cargo test
       - run: cargo check --no-default-features --tests
-      - run: cargo check --features gaussian
       - run: cargo test --all-features
       - run: cargo test --all-features --release

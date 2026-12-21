@@ -22,9 +22,6 @@ mod encoding;
 /// Fixed-width coefficients and their packed polynomial and vector encodings.
 mod fixed_width;
 
-#[cfg(feature = "gaussian")]
-pub mod gaussian;
-
 /// Support for optional heap offload gated on the `alloc` feature.
 mod maybe_box;
 
