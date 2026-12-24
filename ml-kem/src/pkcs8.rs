@@ -126,6 +126,10 @@ where
             });
         }
 
+        if spki.algorithm.parameters.is_some() {
+            return Err(spki::Error::KeyMalformed);
+        }
+
         let bitstring_of_encapsulation_key = spki.subject_public_key;
         let enc_key = match bitstring_of_encapsulation_key.as_bytes() {
             Some(bytes) => {
@@ -188,6 +192,10 @@ where
         private_key_info_ref
             .algorithm
             .assert_algorithm_oid(P::ALGORITHM_IDENTIFIER.oid)?;
+
+        if private_key_info_ref.algorithm.parameters.is_some() {
+            return Err(pkcs8::Error::ParametersMalformed);
+        }
 
         let mut reader = SliceReader::new(private_key_info_ref.private_key.as_bytes())?;
         let seed_string = SeedString::decode_implicit(&mut reader, SEED_TAG_NUMBER)?

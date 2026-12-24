@@ -10,9 +10,10 @@ use pkcs8::{
     DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, PrivateKeyInfoRef,
     SubjectPublicKeyInfoRef,
     der::{
-        self, Decode, SliceReader,
+        self, AnyRef, Decode, Encode, SliceReader,
         asn1::{ContextSpecific, OctetStringRef},
     },
+    spki,
 };
 use rand_core::{Rng, TryCryptoRng, UnwrapErr};
 
@@ -99,6 +100,40 @@ fn pkcs8_serialize_and_deserialize_round_trip() {
     der_serialization_and_deserialization::<MlKem512>(822);
     der_serialization_and_deserialization::<MlKem768>(1206);
     der_serialization_and_deserialization::<MlKem1024>(1590);
+}
+
+#[test]
+fn algorithm_identifier_parameters_rejected() {
+    fn check<K>()
+    where
+        K: Kem,
+        K::EncapsulationKey: EncodePublicKey + DecodePublicKey,
+        K::DecapsulationKey: EncodePrivateKey + DecodePrivateKey + Debug,
+    {
+        let (decaps_key, encaps_key) = K::generate_keypair_from_rng(&mut UnwrapErr(SysRng));
+
+        let dk_der = decaps_key.to_pkcs8_der().unwrap();
+        let mut private_key_info = PrivateKeyInfoRef::try_from(dk_der.as_bytes()).unwrap();
+        private_key_info.algorithm.parameters = Some(AnyRef::NULL);
+        let der = private_key_info.to_der().unwrap();
+        assert_eq!(
+            K::DecapsulationKey::from_pkcs8_der(&der).err(),
+            Some(pkcs8::Error::ParametersMalformed)
+        );
+
+        let ek_der = encaps_key.to_public_key_der().unwrap();
+        let mut spki = SubjectPublicKeyInfoRef::try_from(ek_der.as_bytes()).unwrap();
+        spki.algorithm.parameters = Some(AnyRef::NULL);
+        let der = spki.to_der().unwrap();
+        assert_eq!(
+            K::EncapsulationKey::from_public_key_der(&der).err(),
+            Some(spki::Error::KeyMalformed)
+        );
+    }
+
+    check::<MlKem512>();
+    check::<MlKem768>();
+    check::<MlKem1024>();
 }
 
 #[cfg(feature = "pem")]
