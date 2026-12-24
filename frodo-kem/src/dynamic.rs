@@ -43,6 +43,7 @@ use alloc::vec::Vec;
 use ctutils::{Choice, CtEq};
 use hazmat::*;
 use rand_core::CryptoRng;
+#[cfg(feature = "zeroize")]
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[cfg(feature = "serde")]
@@ -321,14 +322,17 @@ ct_eq_imp!(DecryptionKey);
 
 serde_impl!(DecryptionKey, decryption_key_from_bytes);
 
+#[cfg(feature = "zeroize")]
 impl Zeroize for DecryptionKey {
     fn zeroize(&mut self) {
         self.value.zeroize();
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl ZeroizeOnDrop for DecryptionKey {}
 
+#[cfg(feature = "zeroize")]
 impl Drop for DecryptionKey {
     fn drop(&mut self) {
         self.zeroize();
@@ -389,14 +393,17 @@ ct_eq_imp!(SharedSecret);
 
 serde_impl!(SharedSecret, shared_secret_from_bytes);
 
+#[cfg(feature = "zeroize")]
 impl Zeroize for SharedSecret {
     fn zeroize(&mut self) {
         self.value.zeroize();
     }
 }
 
+#[cfg(feature = "zeroize")]
 impl ZeroizeOnDrop for SharedSecret {}
 
+#[cfg(feature = "zeroize")]
 impl Drop for SharedSecret {
     fn drop(&mut self) {
         self.zeroize();

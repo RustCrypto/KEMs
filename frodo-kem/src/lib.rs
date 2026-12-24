@@ -78,6 +78,8 @@
 //! algorithm-tagged values in that module.
 //! The `hazmat` feature exposes the low-level traits and types for custom
 //! implementations.
+//! The `zeroize` feature, enabled by default, wipes secret keys, shared
+//! secrets and SHAKE states when they are dropped.
 
 #[cfg(not(any(
     feature = "efrodo640aes",
