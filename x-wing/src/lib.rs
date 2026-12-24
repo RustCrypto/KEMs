@@ -105,7 +105,6 @@ impl EncapsulationKey {
     /// # Warning
     /// Do NOT use this function unless you know what you're doing. If you fail to use all uniform
     /// random bytes even once, you can have catastrophic security failure.
-    #[doc(hidden)]
     #[cfg_attr(not(feature = "hazmat"), doc(hidden))]
     #[expect(clippy::must_use_candidate)]
     pub fn encapsulate_deterministic(
