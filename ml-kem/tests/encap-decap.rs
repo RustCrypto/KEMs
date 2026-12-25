@@ -12,12 +12,21 @@ use std::{fs::read_to_string, path::PathBuf};
 pub trait EncapsulateDeterministic {
     /// Returns `(ciphertext, shared_secret)`.
     fn encapsulate_deterministic(&self, m: &ArrayN<u8, 32>) -> (Vec<u8>, Vec<u8>);
+    /// Returns `(c1 || c2, shared_secret)` from the two incremental steps.
+    fn encapsulate_incremental_deterministic(&self, m: &ArrayN<u8, 32>) -> (Vec<u8>, Vec<u8>);
 }
 
 impl EncapsulateDeterministic for EncapsulationKey512 {
     fn encapsulate_deterministic(&self, m: &ArrayN<u8, 32>) -> (Vec<u8>, Vec<u8>) {
         let (c, k) = self.encapsulate_deterministic(m);
         (c.to_vec(), k.to_vec())
+    }
+    fn encapsulate_incremental_deterministic(&self, m: &ArrayN<u8, 32>) -> (Vec<u8>, Vec<u8>) {
+        let header = self.header();
+        let (c1, state, k) = header.encaps1_deterministic(m);
+        let ek = Self::from_header_and_vector(&header, &self.key_vector()).unwrap();
+        let c2 = ek.encaps2(state).unwrap();
+        ([c1.as_slice(), c2.as_slice()].concat(), k.to_vec())
     }
 }
 
@@ -26,12 +35,26 @@ impl EncapsulateDeterministic for EncapsulationKey768 {
         let (c, k) = self.encapsulate_deterministic(m);
         (c.to_vec(), k.to_vec())
     }
+    fn encapsulate_incremental_deterministic(&self, m: &ArrayN<u8, 32>) -> (Vec<u8>, Vec<u8>) {
+        let header = self.header();
+        let (c1, state, k) = header.encaps1_deterministic(m);
+        let ek = Self::from_header_and_vector(&header, &self.key_vector()).unwrap();
+        let c2 = ek.encaps2(state).unwrap();
+        ([c1.as_slice(), c2.as_slice()].concat(), k.to_vec())
+    }
 }
 
 impl EncapsulateDeterministic for EncapsulationKey1024 {
     fn encapsulate_deterministic(&self, m: &ArrayN<u8, 32>) -> (Vec<u8>, Vec<u8>) {
         let (c, k) = self.encapsulate_deterministic(m);
         (c.to_vec(), k.to_vec())
+    }
+    fn encapsulate_incremental_deterministic(&self, m: &ArrayN<u8, 32>) -> (Vec<u8>, Vec<u8>) {
+        let header = self.header();
+        let (c1, state, k) = header.encaps1_deterministic(m);
+        let ek = Self::from_header_and_vector(&header, &self.key_vector()).unwrap();
+        let c2 = ek.encaps2(state).unwrap();
+        ([c1.as_slice(), c2.as_slice()].concat(), k.to_vec())
     }
 }
 
@@ -73,6 +96,11 @@ where
     let ek = K::EncapsulationKey::new_from_slice(&tc.ek).unwrap();
 
     let (c, k) = ek.encapsulate_deterministic(&m);
+
+    assert_eq!(k.as_slice(), tc.k.as_slice());
+    assert_eq!(c.as_slice(), tc.c.as_slice());
+
+    let (c, k) = ek.encapsulate_incremental_deterministic(&m);
 
     assert_eq!(k.as_slice(), tc.k.as_slice());
     assert_eq!(c.as_slice(), tc.c.as_slice());

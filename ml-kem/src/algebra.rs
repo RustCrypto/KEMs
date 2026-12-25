@@ -8,7 +8,7 @@ mod parallel;
 
 pub(crate) use module_lattice::ntt::{Ntt, NttInverse};
 pub(crate) use montgomery::{
-    matrix_multiply, matrix_transpose_multiply, multiply_accumulate, prepare,
+    PreparedNtt, matrix_multiply, matrix_transpose_multiply, multiply_accumulate, prepare,
 };
 
 module_lattice::define_field!(BaseField, u16, u32, u64, 3329);

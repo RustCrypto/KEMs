@@ -72,8 +72,8 @@ pub(crate) type EncodedUSize<P> =
     EncodedVectorSize<<P as ParameterSet>::Du, <P as ParameterSet>::K>;
 pub(crate) type EncodedVSize<P> = EncodedPolynomialSize<<P as ParameterSet>::Dv>;
 
-type EncodedU<P> = Array<u8, EncodedUSize<P>>;
-type EncodedV<P> = Array<u8, EncodedVSize<P>>;
+pub(crate) type EncodedU<P> = Array<u8, EncodedUSize<P>>;
+pub(crate) type EncodedV<P> = Array<u8, EncodedVSize<P>>;
 
 /// Derived parameter relevant to K-PKE
 pub trait PkeParams: Kem<SharedKeySize = U32> + ParameterSet {
