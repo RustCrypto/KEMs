@@ -12,6 +12,9 @@ use crate::{
 use array::{Array, ArraySize};
 use keccak::{Backend, BackendClosure, Keccak, ParFn1600, ParState1600};
 
+#[cfg(feature = "zeroize")]
+use zeroize::Zeroize;
+
 const SHAKE256_BLOCK_SIZE: usize = 136;
 
 /// SHAKE instances after their input, with blocks of `RATE` bytes.
@@ -56,6 +59,15 @@ impl<B: Backend, const RATE: usize> Shake<B, RATE> {
             }
             block
         })
+    }
+}
+
+// Like the `shake` crate: Keccak is a permutation, so a state gives back the seed it absorbed
+#[cfg(feature = "zeroize")]
+impl<B: Backend, const RATE: usize> Drop for Shake<B, RATE> {
+    #[inline]
+    fn drop(&mut self) {
+        self.states.zeroize();
     }
 }
 
@@ -225,6 +237,8 @@ fn sample_poly_cbd_batch<Eta: CbdSamplingSize, B: Backend>(
 mod tests {
     use super::*;
     use array::typenum::{U2, U3, U4, Unsigned};
+    #[cfg(feature = "zeroize")]
+    use core::mem::ManuallyDrop;
     use sha3::digest::XofReader;
 
     fn seed(n: u16) -> B32 {
@@ -322,6 +336,30 @@ mod tests {
     #[test]
     fn sample_poly_cbd_batch_matches_single_instances() {
         Keccak::new().with_backend(SamplePolyCbdBatch);
+    }
+
+    #[cfg(feature = "zeroize")]
+    struct DropStates;
+
+    #[cfg(feature = "zeroize")]
+    impl BackendClosure for DropStates {
+        #[allow(unsafe_code, reason = "reads the states after the drop")]
+        fn call_once<B: Backend>(self) {
+            let messages = Array::from_fn(|_| [7u8; 33]);
+            let mut prf = ManuallyDrop::new(Shake::<B, SHAKE256_BLOCK_SIZE>::new(&messages));
+            prf.squeeze_block();
+            assert!(prf.states.iter().flatten().all(|word| *word != 0));
+
+            // SAFETY: `prf` is dropped once, and its fields are `Copy`, so they remain valid.
+            unsafe { ManuallyDrop::drop(&mut prf) };
+            assert!(prf.states.iter().flatten().all(|word| *word == 0));
+        }
+    }
+
+    #[cfg(feature = "zeroize")]
+    #[test]
+    fn states_are_zeroized_on_drop() {
+        Keccak::new().with_backend(DropStates);
     }
 
     #[test]
