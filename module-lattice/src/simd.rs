@@ -35,6 +35,12 @@ use crate::montgomery::{Params, centered};
 pub mod avx2;
 
 #[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+))]
+pub mod avx512;
+
+#[cfg(all(
     target_arch = "aarch64",
     target_endian = "little",
     target_feature = "neon"
@@ -188,6 +194,87 @@ macro_rules! factors {
 
 factors!(MontgomeryFactor16, RoundedFactor16, i16, u16);
 factors!(MontgomeryFactor32, RoundedFactor32, i32, u32);
+
+/// A centered 32-bit multiplier and its Shoup/Barrett quotient multiplier
+/// `round(value * 2^32 / Q)` for AVX-512 fixed-factor modular multiplication.
+///
+/// `Q` is an odd modulus in `3..2^30`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShoupFactor32<const Q: u32> {
+    value: i32,
+    bar: i32,
+}
+
+impl<const Q: u32> ShoupFactor32<Q> {
+    /// Precompute the ordinary canonical multiplier `value < Q`.
+    ///
+    /// # Panics
+    ///
+    /// If `Q` is not an odd modulus in `3..2^30`, or `value >= Q`.
+    #[must_use]
+    #[allow(
+        clippy::integer_division_remainder_used,
+        clippy::cast_possible_truncation,
+        reason = "public constant"
+    )]
+    pub const fn from_residue(value: u32) -> Self {
+        let _ = Params::<i32>::new(Q);
+        assert!(value < Q, "multiplier must be canonical");
+        Self::from_centered(centered(value as u64, Q as u64) as i32)
+    }
+
+    /// Precompute from an already centered multiplier in `[-(Q-1)/2, (Q-1)/2]`.
+    ///
+    /// # Panics
+    ///
+    /// If `Q` is not an odd modulus in `3..2^30`, or `value` is outside `[-(Q-1)/2, (Q-1)/2]`.
+    #[must_use]
+    #[allow(
+        clippy::integer_division_remainder_used,
+        clippy::cast_possible_truncation,
+        reason = "public constant"
+    )]
+    pub const fn from_centered(value: i32) -> Self {
+        let _ = Params::<i32>::new(Q);
+        let q = Q as i64;
+        let half = (q - 1) / 2;
+        assert!(
+            value as i64 >= -half && value as i64 <= half,
+            "multiplier must be centered"
+        );
+        let v = value as i64;
+        let bar = if v >= 0 {
+            ((v << 32) + (q / 2)) / q
+        } else {
+            -((((-v) << 32) + (q / 2)) / q)
+        };
+        Self {
+            value,
+            bar: bar as i32,
+        }
+    }
+
+    /// The centered ordinary multiplier.
+    #[must_use]
+    pub const fn value(self) -> i32 {
+        self.value
+    }
+
+    /// `round(value() * 2^32 / Q)`.
+    #[must_use]
+    pub const fn bar(self) -> i32 {
+        self.bar
+    }
+
+    /// The multiplier with the opposite sign.
+    #[must_use]
+    pub const fn negated(self) -> Self {
+        Self {
+            value: -self.value,
+            bar: -self.bar,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

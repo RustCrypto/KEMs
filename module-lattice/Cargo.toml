@@ -6,7 +6,7 @@ coefficient encodings, and SIMD primitives for module-lattice constructions
 """
 version = "0.2.7"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.89"
 license = "Apache-2.0 OR MIT"
 readme = "README.md"
 homepage = "https://github.com/RustCrypto/KEMs/tree/master/module-lattice"

@@ -375,3 +375,232 @@ mod arm {
         }
     }
 }
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+))]
+#[test]
+fn avx512_shoup_and_montgomery_match_reference() {
+    use super::avx512::{
+        PairedShoupFactors32, ShoupFactor32x16, ShoupFactors32, butterfly32_shoup_paired,
+        canonical32, inverse_butterfly32_shoup_paired, montgomery_reduce32, multiply32_shoup,
+        multiply32_shoup_paired, widening_multiply32,
+    };
+    use ShoupFactor32;
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::{_mm512_loadu_si512, _mm512_storeu_si512};
+    if !std::arch::is_x86_feature_detected!("avx512f") {
+        return;
+    }
+    const Q: u32 = 8_380_417;
+    const QI: i64 = Q as i64;
+    let mod_q = |x: i64| x.rem_euclid(QI);
+    let a_vals: [i32; 16] = core::array::from_fn(|i| ((i as i32 - 8) * 999_983) % (4 * Q as i32));
+    let b_vals: [i32; 16] =
+        core::array::from_fn(|i| ((i as i32 * 3 - 21) * 777_773) % (4 * Q as i32));
+    let factors8: [ShoupFactor32<Q>; 8] = core::array::from_fn(|i| {
+        ShoupFactor32::<Q>::from_residue((1753 * (i as u32 + 1) * 31337) % Q)
+    });
+    let factors16: [ShoupFactor32<Q>; 16] = core::array::from_fn(|i| {
+        ShoupFactor32::<Q>::from_residue((1753 * (i as u32 + 1) * 99991) % Q)
+    });
+    let paired = PairedShoupFactors32::new(factors8);
+    let indep = ShoupFactors32::new(factors16);
+    let single = ShoupFactor32::<Q>::from_residue(4_808_194);
+    // SAFETY: AVX-512F detected above.
+    unsafe {
+        let va = _mm512_loadu_si512(a_vals.as_ptr().cast());
+        let vb = _mm512_loadu_si512(b_vals.as_ptr().cast());
+        let mut out = [0i32; 16];
+        _mm512_storeu_si512(
+            out.as_mut_ptr().cast(),
+            multiply32_shoup_paired::<Q>(va, ShoupFactor32x16::splat(single)),
+        );
+        for i in 0..16 {
+            assert!(out[i].abs() < Q as i32);
+            assert_eq!(
+                mod_q(out[i] as i64),
+                mod_q(a_vals[i] as i64 * single.value() as i64)
+            );
+        }
+        _mm512_storeu_si512(
+            out.as_mut_ptr().cast(),
+            multiply32_shoup_paired::<Q>(va, paired.load()),
+        );
+        for i in 0..16 {
+            assert!(out[i].abs() < Q as i32);
+            assert_eq!(
+                mod_q(out[i] as i64),
+                mod_q(a_vals[i] as i64 * factors8[i / 2].value() as i64)
+            );
+        }
+        _mm512_storeu_si512(
+            out.as_mut_ptr().cast(),
+            multiply32_shoup::<Q>(va, indep.load()),
+        );
+        for i in 0..16 {
+            assert!(out[i].abs() < Q as i32);
+            assert_eq!(
+                mod_q(out[i] as i64),
+                mod_q(a_vals[i] as i64 * factors16[i].value() as i64)
+            );
+        }
+        let (sum, diff) = butterfly32_shoup_paired::<Q>(va, vb, paired.load());
+        let (mut s_out, mut d_out) = ([0i32; 16], [0i32; 16]);
+        _mm512_storeu_si512(s_out.as_mut_ptr().cast(), sum);
+        _mm512_storeu_si512(d_out.as_mut_ptr().cast(), diff);
+        for i in 0..16 {
+            let prod = mod_q(b_vals[i] as i64 * factors8[i / 2].value() as i64);
+            assert_eq!(mod_q(s_out[i] as i64), mod_q(a_vals[i] as i64 + prod));
+            assert_eq!(mod_q(d_out[i] as i64), mod_q(a_vals[i] as i64 - prod));
+        }
+        let (isum, idiff) = inverse_butterfly32_shoup_paired::<Q, false>(va, vb, paired.load());
+        _mm512_storeu_si512(s_out.as_mut_ptr().cast(), isum);
+        _mm512_storeu_si512(d_out.as_mut_ptr().cast(), canonical32::<Q>(idiff));
+        for i in 0..16 {
+            assert!(d_out[i] >= 0 && d_out[i] < Q as i32);
+            assert_eq!(
+                mod_q(s_out[i] as i64),
+                mod_q(a_vals[i] as i64 + b_vals[i] as i64)
+            );
+            assert_eq!(
+                d_out[i] as i64,
+                mod_q((a_vals[i] as i64 - b_vals[i] as i64) * factors8[i / 2].value() as i64)
+            );
+        }
+        let (even, odd) = widening_multiply32(va, vb);
+        _mm512_storeu_si512(out.as_mut_ptr().cast(), montgomery_reduce32::<Q>(even, odd));
+        let r_mod_q = (1i64 << 32) % QI;
+        for i in 0..16 {
+            assert!(out[i].abs() < Q as i32);
+            assert_eq!(
+                mod_q(out[i] as i64 * r_mod_q),
+                mod_q(a_vals[i] as i64 * b_vals[i] as i64)
+            );
+        }
+    }
+}
+
+#[test]
+fn shoup_factor32_precomputation_and_negation() {
+    use ShoupFactor32;
+
+    fn check_mod<const Q: u32>() {
+        let q = i64::from(Q);
+        for &r in &[0u32, 1, 2, Q / 2, Q / 2 + 1, Q - 2, Q - 1] {
+            let f = ShoupFactor32::<Q>::from_residue(r);
+            let v = i64::from(f.value());
+            assert!(v >= -(q - 1) / 2 && v <= (q - 1) / 2);
+            assert_eq!(v.rem_euclid(q), i64::from(r));
+            let expected_bar = ((v << 32) + if v >= 0 { q / 2 } else { -(q / 2) }) / q;
+            assert_eq!(i64::from(f.bar()), expected_bar);
+            let neg = f.negated();
+            assert_eq!(neg.value(), -f.value());
+            assert_eq!(neg.bar(), -f.bar());
+        }
+    }
+
+    check_mod::<3329>();
+    check_mod::<12289>();
+    check_mod::<8_380_417>();
+}
+
+#[test]
+#[should_panic(expected = "multiplier must be canonical")]
+fn shoup_factor32_rejects_noncanonical() {
+    let _ = ShoupFactor32::<8_380_417>::from_residue(8_380_417);
+}
+
+#[test]
+#[should_panic(expected = "multiplier must be centered")]
+fn shoup_factor32_rejects_uncentered() {
+    let _ = ShoupFactor32::<3329>::from_centered(1665);
+}
+
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+))]
+#[test]
+fn avx512_shoup_matches_multiple_moduli() {
+    use super::avx512::{
+        PairedShoupFactors32, ShoupFactor32x16, butterfly32_shoup_paired, canonical32,
+        inverse_butterfly32_shoup_paired, montgomery_reduce32, multiply32_shoup_paired,
+        widening_multiply32,
+    };
+    use ShoupFactor32;
+    #[cfg(target_arch = "x86")]
+    use core::arch::x86::{_mm512_loadu_si512, _mm512_storeu_si512};
+    #[cfg(target_arch = "x86_64")]
+    use core::arch::x86_64::{_mm512_loadu_si512, _mm512_storeu_si512};
+
+    if !std::arch::is_x86_feature_detected!("avx512f") {
+        return;
+    }
+
+    fn check_mod<const Q: u32>() {
+        let qi = i64::from(Q);
+        let mod_q = |x: i64| x.rem_euclid(qi);
+        let a_vals: [i32; 16] = core::array::from_fn(|i| ((i as i32 - 8) * 1997) % (4 * Q as i32));
+        let b_vals: [i32; 16] =
+            core::array::from_fn(|i| ((i as i32 * 5 - 31) * 1499) % (4 * Q as i32));
+        let f8: [ShoupFactor32<Q>; 8] =
+            core::array::from_fn(|i| ShoupFactor32::<Q>::from_residue(((i as u32 + 1) * 1753) % Q));
+        let paired = PairedShoupFactors32::new(f8);
+        let single = ShoupFactor32::<Q>::from_residue(Q - 1);
+
+        // SAFETY: AVX-512F detected above.
+        unsafe {
+            let va = _mm512_loadu_si512(a_vals.as_ptr().cast());
+            let vb = _mm512_loadu_si512(b_vals.as_ptr().cast());
+            let mut out = [0i32; 16];
+            _mm512_storeu_si512(
+                out.as_mut_ptr().cast(),
+                multiply32_shoup_paired::<Q>(va, ShoupFactor32x16::splat(single)),
+            );
+            for i in 0..16 {
+                assert!(out[i].abs() < Q as i32);
+                assert_eq!(
+                    mod_q(i64::from(out[i])),
+                    mod_q(i64::from(a_vals[i]) * i64::from(single.value()))
+                );
+            }
+            let (s, d) = butterfly32_shoup_paired::<Q>(va, vb, paired.load());
+            let (mut so, mut do_) = ([0i32; 16], [0i32; 16]);
+            _mm512_storeu_si512(so.as_mut_ptr().cast(), s);
+            _mm512_storeu_si512(do_.as_mut_ptr().cast(), d);
+            for i in 0..16 {
+                let p = mod_q(i64::from(b_vals[i]) * i64::from(f8[i / 2].value()));
+                assert_eq!(mod_q(i64::from(so[i])), mod_q(i64::from(a_vals[i]) + p));
+                assert_eq!(mod_q(i64::from(do_[i])), mod_q(i64::from(a_vals[i]) - p));
+            }
+            let (_, idiff) = inverse_butterfly32_shoup_paired::<Q, true>(va, vb, paired.load());
+            _mm512_storeu_si512(do_.as_mut_ptr().cast(), canonical32::<Q>(idiff));
+            for i in 0..16 {
+                assert!(do_[i] >= 0 && do_[i] < Q as i32);
+                assert_eq!(
+                    i64::from(do_[i]),
+                    mod_q(
+                        (i64::from(b_vals[i]) - i64::from(a_vals[i]))
+                            * i64::from(f8[i / 2].value())
+                    )
+                );
+            }
+            let (even, odd) = widening_multiply32(va, vb);
+            _mm512_storeu_si512(out.as_mut_ptr().cast(), montgomery_reduce32::<Q>(even, odd));
+            let r_mod_q = (1i64 << 32) % qi;
+            for i in 0..16 {
+                assert!(out[i].abs() < Q as i32);
+                assert_eq!(
+                    mod_q(i64::from(out[i]) * r_mod_q),
+                    mod_q(i64::from(a_vals[i]) * i64::from(b_vals[i]))
+                );
+            }
+        }
+    }
+
+    check_mod::<3329>();
+    check_mod::<12289>();
+    check_mod::<8_380_417>();
+}
