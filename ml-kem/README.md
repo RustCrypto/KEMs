@@ -44,7 +44,9 @@ builds without `alloc`.
 ## Features
 
 The following features are provided by this crate:
-* `zeroize` — Enables memory zeroing for all cryptographic secrets
+* `zeroize` — Zeroizes decapsulation keys, and the hash states which process secrets, when they are
+  dropped. It does not cover temporaries, which can leave secrets on the stack: see [`zeroize_stack`].
+  Shared keys are returned as plain arrays, for the caller to zeroize.
 * `pkcs8` — Enables PKCS#8 encoding/decoding traits for encapsulation and decapsulation key types
 * `alloc` — Enables allocating PKCS#8 encoding functions
 * `pem` — Enables PEM encoding/decoding support for PKCS#8 keys
@@ -102,3 +104,4 @@ dual licensed as above, without any additional terms or conditions.
 [CRYSTALS-Kyber]: https://pq-crystals.org/kyber/
 [NIST]: https://www.nist.gov/cryptography
 [Post-Quantum Cryptography]: https://csrc.nist.gov/projects/post-quantum-cryptography
+[`zeroize_stack`]: https://docs.rs/zeroize/latest/zeroize/fn.zeroize_stack.html
