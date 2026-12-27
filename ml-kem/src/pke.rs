@@ -5,7 +5,7 @@ use crate::algebra::{
     sample_poly_cbd, sample_poly_vec_cbd,
 };
 use crate::compress::{compress_encode, decode_decompress};
-use crate::crypto::{G, PRF};
+use crate::crypto::{HashSuite, prf_output};
 use crate::param::{EncodedDecryptionKey, EncodedEncryptionKey, PkeParams};
 use array::{
     Array,
@@ -80,12 +80,13 @@ where
     pub(crate) fn generate(d: &B32) -> (Self, EncryptionKey<P>) {
         // Generate random seeds
         let k = P::K::U8;
-        let (rho, sigma) = G(&[&d[..], &[k]]);
+        let hashes = P::hash_suite();
+        let (rho, sigma) = hashes.g(&[&d[..], &[k]]);
 
         // Sample pseudo-random matrix and vectors
-        let A_hat: NttMatrix<P::K> = matrix_sample_ntt(&rho, false);
-        let s: Vector<P::K> = sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, 0);
-        let e: Vector<P::K> = sample_poly_vec_cbd::<P::Eta1, P::K>(&sigma, P::K::U8);
+        let A_hat: NttMatrix<P::K> = matrix_sample_ntt(&hashes, &rho);
+        let s: Vector<P::K> = sample_poly_vec_cbd::<P::Eta1, P::K>(&hashes, &sigma, 0);
+        let e: Vector<P::K> = sample_poly_vec_cbd::<P::Eta1, P::K>(&hashes, &sigma, P::K::U8);
 
         // NTT the vectors
         let s_hat = s.ntt();
@@ -179,27 +180,28 @@ where
     /// Encrypt the specified message for the holder of the corresponding decryption key, using the
     /// provided randomness, according the `K-PKE.Encrypt` procedure.
     pub(crate) fn encrypt(&self, message: &B32, randomness: &B32) -> Ciphertext<P> {
+        let hashes = P::hash_suite();
         // Algorithm 14 order: the matrix (steps 4-8) before the secrets (steps 9-17).
         #[cfg(feature = "alloc")]
         let A_hat = &self.A_hat;
         #[cfg(not(feature = "alloc"))]
-        let A_hat = &matrix_sample_ntt::<P::K>(&self.rho, false);
+        let A_hat = &matrix_sample_ntt::<P::K>(&hashes, &self.rho);
 
-        let r = sample_poly_vec_cbd::<P::Eta1, P::K>(randomness, 0);
+        let r = sample_poly_vec_cbd::<P::Eta1, P::K>(&hashes, randomness, 0);
         let r_hat: NttVector<P::K> = r.ntt();
         let r_hat = prepare(&r_hat);
 
         // Finish the vector half of the ciphertext before building the scalar half.
         let ATr_hat = matrix_transpose_multiply(&A_hat.0, &r_hat);
-        let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(randomness, P::K::U8);
+        let e1 = sample_poly_vec_cbd::<P::Eta2, P::K>(&hashes, randomness, P::K::U8);
         let c1 = P::Du::flatten(Array::from_fn(|i| {
             let u = poly_add(&ATr_hat.0[i].ntt_inverse(), &e1.0[i]);
             compress_encode::<P::Du>(&u)
         }));
 
         let tTr: Polynomial = multiply_accumulate(&self.t_hat, &r_hat).ntt_inverse();
-        let prf_output = PRF::<P::Eta2>(randomness, 2 * P::K::U8);
-        let e2 = sample_poly_cbd::<P::Eta2>(&prf_output);
+        let bytes = prf_output::<P::Eta2>(&hashes, randomness, 2 * P::K::U8);
+        let e2 = sample_poly_cbd::<P::Eta2>(&bytes);
         let mu = decode_decompress::<U1>(message);
         let v = poly_add(&poly_add(&tTr, &e2), &mu);
         let c2 = compress_encode::<P::Dv>(&v);
@@ -256,8 +258,30 @@ where
             t_hat,
             rho: rho.clone(),
             #[cfg(feature = "alloc")]
-            A_hat: matrix_sample_ntt(rho, false),
+            A_hat: matrix_sample_ntt(&P::hash_suite(), rho),
         })
+    }
+}
+
+#[cfg(all(feature = "hazmat", feature = "alloc"))]
+impl<P: crate::param::KemParams> crate::EncapsulationKey<P> {
+    /// Returns the k × k public matrix A in row-major order (FIPS 203, Section 5.2).
+    /// Coefficients are in increasing degree order, reduced modulo 3329.
+    pub fn matrix_polynomials(&self) -> impl Iterator<Item = [u16; 256]> + '_ {
+        let rows = &self.ek_pke().A_hat.0;
+        rows.iter()
+            .flat_map(|row| row.0.iter())
+            .map(Self::coefficients)
+    }
+
+    /// Returns the k polynomials of the public vector t in index order (FIPS 203, Section 5.2).
+    /// Coefficients are in increasing degree order, reduced modulo 3329.
+    pub fn vector_polynomials(&self) -> impl Iterator<Item = [u16; 256]> + '_ {
+        self.ek_pke().t_hat.0.iter().map(Self::coefficients)
+    }
+
+    fn coefficients(poly: &crate::algebra::NttPolynomial) -> [u16; 256] {
+        poly.ntt_inverse().0.map(|x| x.0).into()
     }
 }
 
@@ -267,6 +291,23 @@ mod test {
     use crate::{MlKem512, MlKem768, MlKem1024};
     use ::kem::Generate;
     use getrandom::{SysRng, rand_core::UnwrapErr};
+
+    #[cfg(all(feature = "hazmat", feature = "alloc"))]
+    #[test]
+    fn public_polynomials_follow_key_order() {
+        let dk = crate::DecapsulationKey::<MlKem512>::from_seed(crate::Seed::default());
+        let ek = dk.encapsulation_key();
+        let key = ek.ek_pke();
+        let [a, b] = &key.A_hat.0.0;
+        let [t0, t1] = &key.t_hat.0.0;
+        let ntt = |values: [u16; 256]| {
+            Polynomial::new(values.map(crate::algebra::Elem::new).into()).ntt()
+        };
+        let matrix = ek.matrix_polynomials().map(ntt);
+        let vector = ek.vector_polynomials().map(ntt);
+        assert!(matrix.eq([&a.0[0], &a.0[1], &b.0[0], &b.0[1]].into_iter().cloned()));
+        assert!(vector.eq([t0, t1].into_iter().cloned()));
+    }
 
     fn round_trip_test<P>()
     where
