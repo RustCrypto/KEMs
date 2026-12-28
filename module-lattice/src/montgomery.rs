@@ -248,6 +248,9 @@ pub struct Zetas<L: Lane, const N: usize> {
     /// `2^-layers * R mod q`.
     inv_scale: L,
     inv_scale_qinv: L,
+    /// Last inverse twiddle times `2^-layers`, in Montgomery form.
+    last_scale: L,
+    last_scale_qinv: L,
 }
 
 impl<L: Lane, const N: usize> Zetas<L, N> {
@@ -431,6 +434,7 @@ macro_rules! impl_tables {
                 clippy::cast_sign_loss,
                 reason = "values are below q"
             )]
+            #[allow(clippy::cast_lossless, reason = "`i64::from` is not const")]
             #[allow(clippy::integer_division_remainder_used, reason = "public constant")]
             pub const fn new(params: Params<$lane>, zeta: $unsigned) -> Self {
                 let q = params.q_i64 as u64;
@@ -456,12 +460,24 @@ macro_rules! impl_tables {
                 }
                 let inv_scale = centered((scale * r) % q, q) as $lane;
 
+                // Last twiddle and scale in one factor.
+                let last_scale = centered((((pow[1] * scale) % q) * r) % q, q) as $lane;
+                // `last_scale * R = zetas[1] * inv_scale mod q`, both products fit `i64`.
+                let lhs = last_scale as i64 * params.r_mod_q as i64;
+                let rhs = zetas[1] as i64 * inv_scale as i64;
+                assert!(
+                    (lhs - rhs).rem_euclid(params.q_i64) == 0,
+                    "the folded factor must match the last twiddle and the scale"
+                );
+
                 Self {
                     q: params.q,
                     zetas,
                     zetas_qinv,
                     inv_scale,
                     inv_scale_qinv: params.qinv_multiple(inv_scale),
+                    last_scale,
+                    last_scale_qinv: params.qinv_multiple(last_scale),
                 }
             }
         }
@@ -616,7 +632,49 @@ pub fn ntt<F: MontgomeryField, const N: usize>(
     canonicalize::<F>(&f)
 }
 
-/// One inverse layer: values stay in `(-q, q)`.
+/// Bit mask of the inverse layers that reduce their sums, bit 0 first.
+///
+/// A layer skips if doubling up to the last layer stays in the lane, or if the next sum fits
+/// the lane and the `|a| < 9q` domain of [`MontgomeryField::reduce`]. The last never reduces.
+const fn inverse_schedule(q: i64, limit: i64, layers: u32) -> u32 {
+    assert!(layers >= 1, "at least one layer");
+    assert!(layers <= 8, "at most eight layers");
+    assert!(q >= 3, "q must be at least 3");
+    assert!(2 * q < limit, "q must be below 2^(BITS - 2)");
+    let reducible = if 9 * q < limit { 9 * q } else { limit };
+
+    let mut mask = 0;
+    // Invariant: `|x| < bound`.
+    let mut bound = q;
+    let mut layer = 0;
+    while layer + 1 < layers {
+        let sum = 2 * bound;
+        assert!(sum <= limit, "inverse NTT sums must fit in a lane");
+        let rest = layers - 1 - layer;
+        if sum << rest <= limit || 2 * sum <= reducible {
+            bound = sum;
+        } else {
+            assert!(sum <= 9 * q, "reduce takes |a| < 9q");
+            mask |= 1 << layer;
+            bound = q;
+        }
+        layer += 1;
+    }
+    assert!(
+        2 * bound <= limit,
+        "last inverse NTT sums must fit in a lane"
+    );
+    mask
+}
+
+/// Whether the layer of half-length `len` reduces its sums. Layer 0 is `len = 256 / n`.
+const fn inverse_reduces(q: i64, limit: i64, n: usize, len: usize) -> bool {
+    let layers = n.trailing_zeros();
+    let shift = len.trailing_zeros() + layers;
+    shift >= 8 && inverse_schedule(q, limit, layers) & (1 << (shift - 8)) != 0
+}
+
+/// One inverse layer, reducing sums per [`inverse_schedule`].
 #[inline(always)]
 fn ntt_inverse_layer<
     F: MontgomeryField,
@@ -628,6 +686,7 @@ fn ntt_inverse_layer<
     zetas: &Zetas<F::Lane, N>,
     k: &mut usize,
 ) {
+    let reduce = const { inverse_reduces(F::MONTGOMERY.q_i64, <F::Lane as Lane>::LIMIT, N, LEN) };
     let q = params::<F>().q;
     for block in f.chunks_exact_mut(2 * LEN).take(ITERATIONS) {
         let (zeta, zeta_qinv) = (zetas.zetas[*k], zetas.zetas_qinv[*k]);
@@ -636,13 +695,16 @@ fn ntt_inverse_layer<
         let (lo, hi) = block.split_at_mut(LEN);
         for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
             let t = *a;
-            *a = F::reduce(t + *b);
+            let sum = t + *b;
+            *a = if reduce { F::reduce(sum) } else { sum };
             *b = F::Lane::fqmul(*b - t, zeta, zeta_qinv, q);
         }
     }
 }
 
 /// Inverse NTT: FIPS 203 Algorithm 10 (`N = 128`) or FIPS 204 Algorithm 42 (`N = 256`).
+///
+/// Inputs must be canonical.
 ///
 /// # Panics
 ///
@@ -654,6 +716,14 @@ pub fn ntt_inverse<F: MontgomeryField, const N: usize>(
     zetas: &Zetas<F::Lane, N>,
 ) -> Array<Elem<F>, U256> {
     const { assert!(N == 128 || N == 256) };
+    const {
+        let layers = N.trailing_zeros();
+        let schedule = inverse_schedule(F::MONTGOMERY.q_i64, <F::Lane as Lane>::LIMIT, layers);
+        assert!(
+            schedule >> (layers - 1) == 0,
+            "the last layer must not reduce"
+        );
+    };
     let params = params::<F>();
     assert!(zetas.q == params.q, "zetas are for another modulus");
 
@@ -669,11 +739,13 @@ pub fn ntt_inverse<F: MontgomeryField, const N: usize>(
     ntt_inverse_layer::<F, N, 16, 8>(&mut f, zetas, &mut k);
     ntt_inverse_layer::<F, N, 32, 4>(&mut f, zetas, &mut k);
     ntt_inverse_layer::<F, N, 64, 2>(&mut f, zetas, &mut k);
-    ntt_inverse_layer::<F, N, 128, 1>(&mut f, zetas, &mut k);
-    assert!(k == 0);
+    assert!(k == 1);
 
-    for x in &mut f {
-        *x = F::Lane::fqmul(*x, zetas.inv_scale, zetas.inv_scale_qinv, params.q);
+    let (lo, hi) = f.split_at_mut(128);
+    for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+        let t = *a;
+        *a = F::Lane::fqmul(t + *b, zetas.inv_scale, zetas.inv_scale_qinv, params.q);
+        *b = F::Lane::fqmul(*b - t, zetas.last_scale, zetas.last_scale_qinv, params.q);
     }
     canonicalize::<F>(&f)
 }
@@ -742,6 +814,7 @@ mod tests {
     use super::*;
     use crate::{MultiplyNtt, Truncate};
     use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
 
     crate::define_field!(KemField, u16, u32, u64, 3329);
     crate::define_field!(DsaField, u32, u64, u128, 8_380_417);
@@ -933,6 +1006,15 @@ mod tests {
         }
         let scaled = i128::from(zetas.inv_scale.to_i64()) << layers;
         assert_eq!(modq::<F>(scaled), modq::<F>(r));
+
+        // `last_scale = zeta^BitRev(1) * 2^-layers * R`.
+        let last = zetas.last_scale.to_i64();
+        let last_twiddle = i128::from(pow::<F>(zeta, reversed(1, layers)));
+        assert_eq!(
+            modq::<F>(i128::from(last) << layers),
+            modq::<F>(last_twiddle * r)
+        );
+        assert!(last.abs() <= (q::<F>() - 1) / 2);
     }
 
     #[test]
@@ -945,6 +1027,9 @@ mod tests {
         // Montgomery scaling, and the final inverse scale at each length.
         check_zetas::<KemField, 64>(&Zetas::<i16, 64>::new(KemField::MONTGOMERY, 289), 289);
         check_zetas::<KemField, 32>(&Zetas::<i16, 32>::new(KemField::MONTGOMERY, 296), 296);
+        check_zetas::<Field257, 128>(&ZETAS_257, 3);
+        check_zetas::<Field7681, 256>(&ZETAS_7681, 62);
+        check_zetas::<Field12289, 256>(&ZETAS_12289, 3);
     }
 
     #[test]
@@ -1022,6 +1107,7 @@ mod tests {
             .zip(zetas.zetas_qinv.iter().copied())
             .collect();
         out.push((zetas.inv_scale, zetas.inv_scale_qinv));
+        out.push((zetas.last_scale, zetas.last_scale_qinv));
         out.push((params.r2, params.r2_qinv));
         out
     }
@@ -1194,6 +1280,176 @@ mod tests {
     fn ntt_matches_definition_and_inverts() {
         check_ntt::<KemField, 128>(&KEM_ZETAS, 17, 0x6e74_7431_3238);
         check_ntt::<DsaField, 256>(&DSA_ZETAS, 1753, 0x6e74_7432_3536);
+        check_ntt::<Field257, 128>(&ZETAS_257, 3, 0x6e74_7432_3537);
+    }
+
+    /// `i16` fields with other schedules.
+    macro_rules! schedule_field {
+        ($name:ident, $q:literal) => {
+            crate::define_field!($name, u16, u32, u64, $q);
+
+            impl MontgomeryField for $name {
+                type Lane = i16;
+                const MONTGOMERY: Params<i16> = Params::<i16>::new($q);
+
+                fn reduce(a: i16) -> i16 {
+                    a % $q
+                }
+            }
+        };
+    }
+
+    // Reduces after layer 3.
+    schedule_field!(Field257, 257);
+    // Reduces after layers 2, 4 and 6.
+    schedule_field!(Field7681, 7681);
+    // Reduces after every layer but the last.
+    schedule_field!(Field12289, 12289);
+
+    const ZETAS_257: Zetas<i16, 128> = Zetas::<i16, 128>::new(Field257::MONTGOMERY, 3);
+    const ZETAS_7681: Zetas<i16, 256> = Zetas::<i16, 256>::new(Field7681::MONTGOMERY, 62);
+    const ZETAS_12289: Zetas<i16, 256> = Zetas::<i16, 256>::new(Field12289::MONTGOMERY, 3);
+
+    /// Extreme and seeded random NTT-domain inputs.
+    fn inverse_inputs<F: MontgomeryField>(rng: &mut Rng) -> Vec<Array<Elem<F>, U256>> {
+        let top = q::<F>() - 1;
+        let mut inputs = ntt_inputs::<F>(rng);
+        inputs.extend([
+            Array::from_fn(|i| elem::<F>(if i % 2 == 0 { top } else { 1 })),
+            Array::from_fn(|i| elem::<F>(if i < 128 { top } else { 0 })),
+            Array::from_fn(|i| elem::<F>(if i == 255 { 1 } else { 0 })),
+        ]);
+        inputs
+    }
+
+    /// `ntt_inverse` against the forward definition. Debug builds catch overflow.
+    fn check_ntt_inverse<F: MontgomeryField, const N: usize>(
+        zetas: &Zetas<F::Lane, N>,
+        zeta: i64,
+        seed: u64,
+    ) {
+        let mut rng = Rng::new(seed);
+        for input in inverse_inputs::<F>(&mut rng) {
+            let transformed = reference_ntt(&ntt_inverse(&input, zetas), zeta, N);
+            for i in 0..256 {
+                assert_eq!(transformed[i], value(input[i]), "seed = {seed:#x}, i = {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn ntt_inverse_matches_definition() {
+        check_ntt_inverse::<KemField, 128>(&KEM_ZETAS, 17, 0x696e_7631_3238);
+        check_ntt_inverse::<DsaField, 256>(&DSA_ZETAS, 1753, 0x696e_7632_3536);
+        check_ntt_inverse::<Field257, 128>(&ZETAS_257, 3, 0x696e_7632_3537);
+        check_ntt_inverse::<Field7681, 256>(&ZETAS_7681, 62, 0x696e_7637_3638);
+        check_ntt_inverse::<Field12289, 256>(&ZETAS_12289, 3, 0x696e_7631_3232);
+    }
+
+    /// Sums fit the lane, reductions stay within `9q` and are never last.
+    fn schedule_is_valid(mask: u32, q: i64, limit: i64, layers: u32) -> bool {
+        let mut bound = q;
+        for layer in 0..layers {
+            let sum = 2 * bound;
+            if sum > limit {
+                return false;
+            }
+            if mask >> layer & 1 == 1 {
+                if layer + 1 == layers || sum > 9 * q {
+                    return false;
+                }
+                bound = q;
+            } else {
+                bound = sum;
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn inverse_schedule_is_valid_and_minimal() {
+        let check = |q: i64, limit: i64| {
+            for layers in [7, 8] {
+                let mask = inverse_schedule(q, limit, layers);
+                assert!(
+                    schedule_is_valid(mask, q, limit, layers),
+                    "q = {q}, layers = {layers}"
+                );
+                // Each reduction is needed.
+                for layer in (0..layers).filter(|layer| mask >> layer & 1 == 1) {
+                    assert!(
+                        !schedule_is_valid(mask & !(1 << layer), q, limit, layers),
+                        "q = {q}, layers = {layers}, layer = {layer}"
+                    );
+                }
+            }
+        };
+        for q in (3..1 << 14).step_by(2) {
+            check(q, 1 << 15);
+        }
+        for q in [3, 17, 257, 3329, 7681, 12_289, 8_380_417, (1 << 30) - 1] {
+            check(q, 1 << 31);
+        }
+    }
+
+    /// Fields that count `reduce` calls.
+    macro_rules! counting_field {
+        ($name:ident, $count:ident, $lane:ty, $int:ty, $long:ty, $longlong:ty, $q:literal) => {
+            crate::define_field!($name, $int, $long, $longlong, $q);
+
+            static $count: AtomicUsize = AtomicUsize::new(0);
+
+            impl MontgomeryField for $name {
+                type Lane = $lane;
+                const MONTGOMERY: Params<$lane> = Params::<$lane>::new($q);
+
+                fn reduce(a: $lane) -> $lane {
+                    $count.fetch_add(1, Ordering::Relaxed);
+                    a % $q
+                }
+            }
+        };
+    }
+
+    counting_field!(Count3329, COUNT_3329, i16, u16, u32, u64, 3329);
+    counting_field!(Count7681, COUNT_7681, i16, u16, u32, u64, 7681);
+    counting_field!(Count8380417, COUNT_8380417, i32, u32, u64, u128, 8_380_417);
+
+    /// 128 reductions per scheduled layer.
+    fn check_reductions<F: MontgomeryField, const N: usize>(
+        zetas: &Zetas<F::Lane, N>,
+        count: &AtomicUsize,
+        reduced_layers: u32,
+    ) {
+        let schedule = inverse_schedule(q::<F>(), <F::Lane as Lane>::LIMIT, N.trailing_zeros());
+        assert_eq!(schedule.count_ones(), reduced_layers, "q = {}", q::<F>());
+        count.store(0, Ordering::Relaxed);
+        let _ = ntt_inverse(&Array::from_fn(|_| elem::<F>(q::<F>() - 1)), zetas);
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            128 * schedule.count_ones() as usize,
+            "q = {}",
+            q::<F>()
+        );
+    }
+
+    #[test]
+    fn ntt_inverse_reduces_as_scheduled() {
+        check_reductions::<Count3329, 128>(
+            &Zetas::<i16, 128>::new(Count3329::MONTGOMERY, 17),
+            &COUNT_3329,
+            2,
+        );
+        check_reductions::<Count7681, 256>(
+            &Zetas::<i16, 256>::new(Count7681::MONTGOMERY, 62),
+            &COUNT_7681,
+            3,
+        );
+        check_reductions::<Count8380417, 256>(
+            &Zetas::<i32, 256>::new(Count8380417::MONTGOMERY, 1753),
+            &COUNT_8380417,
+            0,
+        );
     }
 
     fn check_pointwise<F: MontgomeryField + FullySplitNtt>(
